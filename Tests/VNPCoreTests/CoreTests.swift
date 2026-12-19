@@ -530,7 +530,7 @@ func end(of process: Process) throws {
 }
 
 @MainActor private final class FakeLogin: LoginService {
-    var isOn = false, isBlocked = false, isFailing = false, registrations = 0
+    var isOn = false, isBlocked = false, isFailing = false, registrations = 0, removals = 0
     /// macOS notes the app but waits for the user.
     var isWaiting = false
     func register() throws {
@@ -538,7 +538,10 @@ func end(of process: Process) throws {
         if isFailing { throw TunnelError("macOS refused.") }
         if isWaiting { isBlocked = true } else { isOn = true }
     }
-    func unregister() { isOn = false }
+    func unregister() {
+        removals += 1
+        isOn = false
+    }
 }
 
 /// Remembers only as long as it lives. Real settings would leave a file in Preferences after every test.
@@ -548,6 +551,7 @@ private final class FakeDefaults: UserDefaults, @unchecked Sendable {
     override func bool(forKey key: String) -> Bool { values[key] as? Bool ?? false }
     override func set(_ value: Any?, forKey key: String) { values[key] = value }
     override func set(_ value: Bool, forKey key: String) { values[key] = value }
+    override func removeObject(forKey key: String) { values[key] = nil }
 }
 
 @MainActor @Suite struct LoginItemTests {
@@ -569,15 +573,36 @@ private final class FakeDefaults: UserDefaults, @unchecked Sendable {
         #expect(try item.start())
     }
 
+    private var image: LoginItem { LoginItem(service: service, isTemporary: true, defaults: defaults) }
+
     @Test func waitsForAPlaceToStay() throws {
-        let image = LoginItem(service: service, isTemporary: true, defaults: defaults)
         #expect(try image.start() && !service.isOn && service.registrations == 0)
-        #expect(throws: TunnelError(Place.moveFirst)) { try image.set(true) }
         // Moved to Applications, this is its first start.
         #expect(try start().isOn && service.registrations == 1)
-        // What was decided stays as it is, also when the image is opened again.
-        #expect(try start().set(false))
-        #expect(try image.start() && !start().isOn)
+    }
+
+    @Test func makesANewEntryAfterTheDiskImage() throws {
+        #expect(try image.set(true) && service.isOn && service.registrations == 1)
+        // The entry leads to the image, so it goes before the new one is made.
+        #expect(try start().isOn && service.registrations == 2 && service.removals == 1)
+        #expect(try start().isOn && service.registrations == 2)
+    }
+
+    @Test func turnedOnFromTheImageCountsMoreThanAnOlderNo() throws {
+        defaults.set(false, forKey: "autoLaunch")
+        #expect(try !start().isOn)
+        #expect(try image.set(true))
+        #expect(try start().isOn && service.registrations == 2 && service.removals == 1)
+    }
+
+    @Test func staysOffWhenTurnedOffFromTheImage() throws {
+        #expect(try image.set(false))
+        #expect(try !start().isOn && service.registrations == 0)
+    }
+
+    @Test func replacesAnEntryThatIsThereAlready() throws {
+        #expect(try start().set(true))
+        #expect(service.isOn && service.registrations == 2 && service.removals == 1)
     }
 
     @Test func saysWhenMacOSWaitsForTheUser() throws {

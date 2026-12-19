@@ -101,7 +101,7 @@ VNP uses the VPN support built into macOS (Network Extension) and WireGuard's ow
   on, turning it off and on finds the new one.
 - `PreUp`, `PostUp`, `PreDown` and `PostDown` scripts are never run.
 - A switch shows what the person wants, not how far the connection is, so a server that cannot connect can be turned off at any time.
-- Opened straight from the disk image, VNP asks to be moved to Applications. It installs no extension and does not turn Auto-launch on there.
+- Opened straight from the disk image, VNP asks to be moved to Applications. It installs no extension and does not turn Auto-launch on by itself there. Turned on there by hand, it is set up anew at the first start from Applications.
 - The first server turns on by itself. If it carries all traffic and cannot be found, such as without internet, it is added switched off: macOS would block the lookup.
 - A config opened with VNP from Finder is added only after a question. One chosen in VNP itself is added at once.
 - AmneziaWG configs are not supported.
