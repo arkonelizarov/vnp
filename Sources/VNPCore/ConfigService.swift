@@ -84,6 +84,12 @@ public protocol ConfigKeeping: Sendable {
     func routesAllTraffic(id: String) async throws -> Bool
     func hosts(id: String) async throws -> [String]
     func remember(_ addresses: [String: String], id: String) async throws -> Bool
+    /// Looks names up, for no longer than asked.
+    func find(_ hosts: [String], within seconds: Double) async -> [String: String]
+}
+
+extension ConfigKeeping {
+    public func find(_ hosts: [String], within seconds: Double) async -> [String: String] { await ServerLookup.find(hosts, within: seconds) }
 }
 
 /// The app's side of the connection to the system extension.

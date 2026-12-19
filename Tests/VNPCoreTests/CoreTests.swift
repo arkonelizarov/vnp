@@ -317,12 +317,16 @@ private final class FakeManager: NETunnelProviderManager, @unchecked Sendable {
     nonisolated(unsafe) var isRemoved = false
     nonisolated(unsafe) var saves = 0
     nonisolated(unsafe) var refusal: (any Error)?
+    /// It is saved but cannot be read back.
+    nonisolated(unsafe) var isUnreadable = false
     override func saveToPreferences(completionHandler: (@Sendable ((any Error)?) -> Void)? = nil) {
         if let refusal { return completionHandler?(refusal) ?? () }
         saves += 1
         completionHandler?(nil)
     }
-    override func loadFromPreferences(completionHandler: @escaping @Sendable ((any Error)?) -> Void) { completionHandler(nil) }
+    override func loadFromPreferences(completionHandler: @escaping @Sendable ((any Error)?) -> Void) {
+        completionHandler(isUnreadable ? NSError(domain: NEVPNErrorDomain, code: 1) : nil)
+    }
     override func removeFromPreferences(completionHandler: (@Sendable ((any Error)?) -> Void)? = nil) {
         isRemoved = true
         completionHandler?(nil)
@@ -336,6 +340,8 @@ private struct FakeClient: ConfigKeeping {
     /// Whether an address is known from before.
     var isKnown = false
     var deleted: OSAllocatedUnfairLock<[String]> = .init(initialState: [])
+    /// No test asks a real name server.
+    func find(_ hosts: [String], within seconds: Double) async -> [String: String] { [:] }
     func save(_ config: TunnelConfig, id: String) async throws { if !isWorking { throw TunnelError("The extension is not running.") } }
     func hosts(id: String) async throws -> [String] { names }
     func remember(_ addresses: [String: String], id: String) async throws -> Bool { isKnown || addresses.count == names.count }
@@ -358,9 +364,41 @@ private struct FakeClient: ConfigKeeping {
         return SystemTunnel(manager)
     }
 
-    private func add(_ endpoint: String, to manager: FakeManager, autoConnect: Bool = true, client: FakeClient) async throws -> Bool {
+    private func add(_ endpoint: String, to manager: FakeManager, autoConnect: Bool = true, client: FakeClient, leftovers: Leftovers? = nil) async throws -> Bool {
         try await SystemTunnel.add(TunnelConfig(parsing: conf(endpoint: endpoint)), name: "Home", autoConnect: autoConnect,
-                                   extensionID: "com.example.vnp.network", client: client, manager: manager)
+                                   extensionID: "com.example.vnp.network", client: client,
+                                   leftovers: leftovers ?? Leftovers(defaults: FakeDefaults()), manager: manager)
+    }
+
+    @Test func takesTheProfileBackWhenItCannotBeRead() async {
+        let manager = FakeManager(), client = FakeClient(isWorking: true)
+        manager.isUnreadable = true
+        await #expect(throws: (any Error).self) { try await add("192.0.2.1:51820", to: manager, client: client) }
+        #expect(manager.isRemoved && client.deleted.withLock { $0.count } == 1)
+    }
+
+    @Test func deletesLeftoverKeysLater() async {
+        let leftovers = Leftovers(defaults: FakeDefaults()), working = FakeClient(isWorking: true)
+        await #expect(throws: (any Error).self) { try await add("192.0.2.1:51820", to: FakeManager(), client: FakeClient(isWorking: false), leftovers: leftovers) }
+        #expect(leftovers.all.count == 1)
+        leftovers.note("in use")
+        let lost = leftovers.all[0]
+        await leftovers.clean(inUse: ["in use"], client: FakeClient(isWorking: false))
+        #expect(leftovers.all == [lost])
+        await leftovers.clean(inUse: ["in use"], client: working)
+        #expect(leftovers.all.isEmpty && working.deleted.withLock { $0 } == [lost])
+    }
+
+    @Test func noticesWhenAnotherAppTookOver() async throws {
+        let manager = FakeManager(), tunnel = tunnel(manager)
+        manager.isEnabled = true
+        try await tunnel.setAutoConnect(true)
+        #expect(tunnel.isKeptOn)
+        manager.isEnabled = false
+        #expect(!tunnel.isKeptOn && tunnel.isAutoConnect)
+        manager.isEnabled = true
+        manager.isOnDemandEnabled = false
+        #expect(!tunnel.isKeptOn)
     }
 
     @Test func addsTheFirstServerSwitchedOffWhenItCannotBeFound() async throws {
@@ -529,6 +567,17 @@ private final class FakeDefaults: UserDefaults, @unchecked Sendable {
         #expect(try !item.start() && service.registrations == 0)
         // Said once. After that it is the user's choice.
         #expect(try item.start())
+    }
+
+    @Test func waitsForAPlaceToStay() throws {
+        let image = LoginItem(service: service, isTemporary: true, defaults: defaults)
+        #expect(try image.start() && !service.isOn && service.registrations == 0)
+        #expect(throws: TunnelError(Place.moveFirst)) { try image.set(true) }
+        // Moved to Applications, this is its first start.
+        #expect(try start().isOn && service.registrations == 1)
+        // What was decided stays as it is, also when the image is opened again.
+        #expect(try start().set(false))
+        #expect(try image.start() && !start().isOn)
     }
 
     @Test func saysWhenMacOSWaitsForTheUser() throws {

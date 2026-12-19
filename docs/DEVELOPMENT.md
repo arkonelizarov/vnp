@@ -22,7 +22,7 @@ Leave `VNP_UPDATE_REPOSITORY` out to build without updates.
 | --- | --- |
 | `scripts/build.sh --install` | Builds VNP and copies it to Applications. Xcode registers your Mac with your developer account. |
 | `scripts/build.sh --test` | Runs the tests. With `TEST_RUNNER_VNP_ROUNDS=100` before it, those with random data run 100 times longer. `TEST_RUNNER_VNP_SEED=…` repeats a run that failed. |
-| `scripts/build.sh --release` | Makes `build/VNP.zip`, signed and notarized, for any Mac. Stops if `Config/Local.xcconfig` has no team or update repository. |
+| `scripts/build.sh --release` | Makes `build/VNP.dmg`, which people download, and `build/VNP.zip`, which VNP updates itself from. The app in both is the same, signed and notarized. Stops if `Config/Local.xcconfig` has no team or update repository. |
 
 ## Architecture
 
@@ -59,7 +59,7 @@ While its window is open, it also asks the running tunnel, through macOS, for th
 | Configs with keys, `<UUID>.conf` in wg-quick format | `Configs` in the extension's container, folder 0700, files 0600, owned by root | The extension |
 | Last known addresses, `<UUID>.addresses` in JSON | The same folder | The extension |
 | VPN profiles: name, server address, UUID, whether it is on | macOS | The app, macOS |
-| The chosen server, Auto-update, whether Auto-launch was set | The app's settings (`UserDefaults`) | The app |
+| The chosen server, Auto-update, whether Auto-launch was set, random numbers of configs still to be deleted | The app's settings (`UserDefaults`) | The app |
 | What went wrong. Names of servers and files are marked private | The system log | Administrators of the Mac |
 | A download while it is checked, `VNP-update-<UUID>` | The person's temporary folder, removed after every check | The app |
 
@@ -101,7 +101,8 @@ VNP uses the VPN support built into macOS (Network Extension) and WireGuard's ow
   on, turning it off and on finds the new one.
 - `PreUp`, `PostUp`, `PreDown` and `PostDown` scripts are never run.
 - A switch shows what the person wants, not how far the connection is, so a server that cannot connect can be turned off at any time.
-- The first server turns on by itself. If it cannot be found, such as without internet, it is added switched off.
+- Opened straight from the disk image, VNP asks to be moved to Applications. It installs no extension and does not turn Auto-launch on there.
+- The first server turns on by itself. If it carries all traffic and cannot be found, such as without internet, it is added switched off: macOS would block the lookup.
 - A config opened with VNP from Finder is added only after a question. One chosen in VNP itself is added at once.
 - AmneziaWG configs are not supported.
 
@@ -111,8 +112,8 @@ A minute after it opens, then every hour, and whenever auto-update is turned on,
 `VNP_UPDATE_REPOSITORY`. If it is newer, VNP downloads `VNP.zip`, unpacks it within limits of size and time and checks that it holds nothing but the app, and that the app is signed by the same team's
 Developer ID, notarized by Apple and has the promised version. Anything else is ignored. VNP then waits until nothing is
 connecting and its window is closed or has not been touched for five minutes, checks the download again, looks that no newer copy was installed meanwhile, swaps itself in
-place, reopens without a window and makes sure that the new copy runs. To ship an update, publish a release with a tag such as `v0.5.0` and attach the
-`VNP.zip` from `scripts/build.sh --release`.
+place, reopens without a window and makes sure that the new copy runs. To ship an update, publish a release with a tag such as `v1.0.0` and attach
+`VNP.zip` and `VNP.dmg` from `scripts/build.sh --release`.
 
 ## Third-party work
 

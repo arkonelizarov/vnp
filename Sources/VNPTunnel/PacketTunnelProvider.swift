@@ -56,9 +56,10 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
         }
         adapter.start(tunnelConfiguration: configuration) { [log] error in
             guard let error else { return completionHandler(nil) }
+            if case .setNetworkSettings(let reason) = error { log.error("\(reason.localizedDescription, privacy: .private)") }
             let text = switch error {
             case .dnsResolution: TunnelError.serverNotFound.localizedDescription
-            case .setNetworkSettings(let reason): "macOS rejected the network settings: \(reason.localizedDescription)"
+            case .setNetworkSettings: "macOS rejected the config's network settings."
             case .startWireGuardBackend(let code): "WireGuard did not start (\(code))."
             case .cannotLocateTunnelFileDescriptor, .invalidState: "Could not open the tunnel."
             }

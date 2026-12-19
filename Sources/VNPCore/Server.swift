@@ -21,7 +21,8 @@ public struct Server: Identifiable, Equatable, Sendable {
     public let isOn: Bool
     public var id: String { name }
 
-    public init(name: String, endpoint: String, status: NEVPNStatus, isAutoConnect: Bool, request: Request? = nil) {
+    /// `isKeptOn` says whether macOS connects it by itself, again and again.
+    public init(name: String, endpoint: String, status: NEVPNStatus, isKeptOn: Bool, request: Request? = nil) {
         self.name = name
         self.endpoint = endpoint
         // Someone may also have turned it on in System Settings.
@@ -32,12 +33,18 @@ public struct Server: Identifiable, Equatable, Sendable {
             self.status = request.isOn ? (isActive ? status : .connecting) : (isActive ? .disconnecting : status)
         case let request?:
             // Only one server is on at a time, so turning one on turns the others off.
-            isOn = !request.isOn && (isAutoConnect || isActive)
+            isOn = !request.isOn && (isKeptOn || isActive)
             self.status = status
         case nil:
-            isOn = isAutoConnect || isActive
+            isOn = isKeptOn || isActive
             self.status = status
         }
+    }
+
+    /// Why it cannot be deleted now, if so. One that is being replaced by another server still carries the traffic.
+    public var whyNotDeleted: String? {
+        if isOn { return "Turn it off before deleting" }
+        return [.connected, .connecting, .reasserting].contains(status) ? "Still connected. Try again in a moment." : nil
     }
 
     /// What a press on its switch or its row asks for.

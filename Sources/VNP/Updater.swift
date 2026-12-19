@@ -59,7 +59,7 @@ final class Updater {
             if current < release.version {
                 // Also when macOS runs a fresh download from a read-only place.
                 guard FileManager.default.isWritableFile(atPath: installed.deletingLastPathComponent().path) else {
-                    onNote("Move VNP to Applications\nto update")
+                    onNote("Move VNP to Applications to update")
                     return
                 }
                 onNote("Updating to \(release.version)…")

@@ -1,7 +1,7 @@
 #!/bin/bash
 # Builds VNP with Xcode. Needs Go, XcodeGen and Config/Local.xcconfig with your developer team.
 # Usage: build.sh [--install] [--unsigned] | build.sh --test | build.sh --release [BUILD_SETTING=VALUE ...]
-# --release signs with Developer ID, has Apple notarize the app and writes build/VNP.zip for any Mac.
+# --release signs with Developer ID, has Apple notarize the app and writes build/VNP.dmg to download and build/VNP.zip for updates.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 root=$PWD
@@ -57,7 +57,7 @@ if [[ ${1:-} == --release ]]; then
 		fi
 	done
 	archive=build/release.noindex/VNP.xcarchive
-	rm -rf build/release.noindex build/VNP.zip
+	rm -rf build/release.noindex build/VNP.zip build/VNP.dmg
 	mkdir -p build/release.noindex
 	xcodebuild archive -quiet -project VNP.xcodeproj -scheme VNP -configuration Release \
 		-destination "generic/platform=macOS" -derivedDataPath build/xcode.noindex -archivePath "$archive" \
@@ -71,7 +71,9 @@ if [[ ${1:-} == --release ]]; then
 			ditto -c -k --norsrc --keepParent build/release.noindex/app/VNP.app build/VNP.zip
 			unzip -q build/VNP.zip -d build/release.noindex/unzipped
 			codesign --verify --deep --strict build/release.noindex/unzipped/VNP.app
-			echo "Ready: build/VNP.zip"
+			scripts/dmg/dmg.sh build/release.noindex/app/VNP.app build/VNP.dmg
+			echo "Ready: build/VNP.zip and build/VNP.dmg. The app in both is signed and notarized; the image itself is not signed,"
+			echo "because that needs a Developer ID certificate on this Mac."
 			finished=1
 			exit 0
 		fi

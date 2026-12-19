@@ -10,7 +10,9 @@ public final class SystemTunnel {
     public var status: NEVPNStatus { manager.connection.status }
     public var endpoint: String { manager.protocolConfiguration?.serverAddress ?? "" }
     public var isAutoConnect: Bool { settings?.providerConfiguration?["autoConnect"] as? Bool ?? false }
-    private var configID: String? { settings?.providerConfiguration?["id"] as? String }
+    /// Whether macOS really does that. It stops when another VPN app takes over or the user says so in System Settings.
+    public var isKeptOn: Bool { isAutoConnect && manager.isEnabled && manager.isOnDemandEnabled }
+    public var configID: String? { settings?.providerConfiguration?["id"] as? String }
     private var settings: NETunnelProviderProtocol? { manager.protocolConfiguration as? NETunnelProviderProtocol }
 
     init(_ manager: NETunnelProviderManager) { self.manager = manager }
@@ -22,13 +24,13 @@ public final class SystemTunnel {
     /// Returns false when the server was to be on but could not be found, such as without internet: it is then added
     /// switched off. Switched on, macOS would block the lookup that could still find it.
     public static func add(_ config: TunnelConfig, name: String, autoConnect: Bool, extensionID: String, client: some ConfigKeeping,
-                           manager: NETunnelProviderManager = NETunnelProviderManager()) async throws -> Bool {
+                           leftovers: Leftovers = Leftovers(), manager: NETunnelProviderManager = NETunnelProviderManager()) async throws -> Bool {
         let id = UUID().uuidString
         do {
             try await client.save(config, id: id)
             return try await add(config, id: id, name: name, autoConnect: autoConnect, extensionID: extensionID, client: client, manager: manager)
         } catch {
-            do { try await client.remove(id: id) } catch { Problem.note(error, while: "A config without a server was left behind.") }
+            do { try await client.remove(id: id) } catch { leftovers.note(id) }
             throw error
         }
     }
@@ -45,7 +47,11 @@ public final class SystemTunnel {
         manager.protocolConfiguration = settings
         manager.localizedDescription = name
         manager.isEnabled = true
-        try await SystemTunnel(manager).save(onDemand: autoConnect && isFound)
+        do { try await SystemTunnel(manager).save(onDemand: autoConnect && isFound) } catch {
+            // Saved but not loaded again: without its config such a profile would only block the internet.
+            do { try await manager.removeFromPreferences() } catch { Problem.note(error, while: "There was no profile to take back.") }
+            throw error
+        }
         return isFound || !autoConnect
     }
 
@@ -63,7 +69,11 @@ public final class SystemTunnel {
     /// A server that is on stays on: macOS reconnects it after drops, sleep and restarts.
     public func connect() async throws {
         try await setAutoConnect(true)
-        try manager.connection.startVPNTunnel()
+        do { try manager.connection.startVPNTunnel() } catch {
+            // It is switched on by now, and macOS goes on trying.
+            Problem.note(error, while: "The connection did not start.")
+            throw TunnelError.shouldBeOn
+        }
     }
 
     /// A server that is off stays off until the user turns it on again.
@@ -85,7 +95,7 @@ public final class SystemTunnel {
         try await connect()
     }
 
-    private var isOff: Bool { [.disconnected, .invalid].contains(status) }
+    public var isOff: Bool { [.disconnected, .invalid].contains(status) }
 
     /// Why the last connection ended, if macOS knows.
     public func lastError() async -> String? {
@@ -169,7 +179,7 @@ private extension ConfigKeeping {
         let hosts = try await hosts(id: id)
         guard !hosts.isEmpty else { return true }
         let isKnown = try await remember([:], id: id)
-        let found = await ServerLookup.find(hosts, within: isKnown ? 2 : 5)
+        let found = await find(hosts, within: isKnown ? 2 : 5)
         try Task.checkCancellation()
         return try await remember(found, id: id)
     }

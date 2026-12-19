@@ -469,7 +469,8 @@ private final class FakeService: NSObject, NSXPCListenerDelegate, ConfigServiceP
         service.isSilent = true
         let client = try client(limit: .milliseconds(100))
         await #expect(throws: TunnelError.self) { try await client.hosts(id: "") }
-        #expect(service.calls == ["hello"])
+        // Nothing but the greeting, which may not even have arrived in time.
+        #expect(service.calls.allSatisfy { $0 == "hello" })
     }
 
     @Test func stopsWaitingWhenNobodyWantsTheAnswer() async throws {

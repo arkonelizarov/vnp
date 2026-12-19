@@ -8,7 +8,7 @@
 
 Give it your config file, and it keeps you connected.
 
-### [Download for Mac](https://github.com/arkonelizarov/vnp/releases/latest/download/VNP.zip)
+### [Download for Mac](https://github.com/arkonelizarov/vnp/releases/latest/download/VNP.dmg)
 
 <img src="docs/screenshot.png" width="420" alt="The VNP window: connected to one of two servers, each with its own switch">
 
@@ -27,7 +27,7 @@ That's all. One small window in the menu bar, and no other settings.
 
 ## Get started
 
-1. [Download VNP](https://github.com/arkonelizarov/vnp/releases/latest/download/VNP.zip), move it to Applications and open it.
+1. [Download VNP](https://github.com/arkonelizarov/vnp/releases/latest/download/VNP.dmg), open it and drag VNP to Applications. Then open VNP from there.
 2. When macOS asks, allow VNP in **System Settings → General → Login Items & Extensions → Network Extensions**.
 3. Click **+**, choose your `.conf` file and allow the VPN.
 

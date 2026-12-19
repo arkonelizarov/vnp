@@ -36,7 +36,10 @@ final class VNPApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
         panel.onClose = { [weak self] in self?.hide() }
         model.isWindowInUse = { [panel] in !panel.mayRestart }
         // Before that, what there is to see is seen when the window opens anyway.
-        model.showWindow = { [weak self] in if self?.hasLaunched == true { self?.show() } }
+        model.showWindow = { [weak self] isSoon in
+            guard let self, hasLaunched, isSoon || NSApp.isActive || panel.isVisible else { return }
+            show()
+        }
         // The menu bar places the icon a moment after launch, and the window hangs under it.
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
             self?.hasLaunched = true

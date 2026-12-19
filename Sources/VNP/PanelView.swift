@@ -76,7 +76,8 @@ struct PanelView: View {
     }
 
     private var title: String {
-        switch model.current?.status {
+        if model.adding > 0 { return "Adding…" }
+        return switch model.current?.status {
         case .connecting: "Connecting…"
         case .reasserting: "Reconnecting…"
         case .disconnecting: "Disconnecting…"
@@ -142,9 +143,12 @@ struct PanelView: View {
     /// Shown at once, unlike the system tooltip, which waits. It uses the free space next to the icons, so it covers nothing.
     @ViewBuilder private var tip: some View {
         if let tipText {
+            // A long one takes two lines, so that it does not cover the plus.
+            let isLong = tipText.count > 26
             Text(tipText)
                 .font(.caption)
-                .fixedSize()
+                .fixedSize(horizontal: !isLong, vertical: true)
+                .frame(width: isLong ? 128 : nil, alignment: .leading)
                 .padding(.horizontal, 8)
                 .padding(.vertical, 4)
                 .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 6))

@@ -5,7 +5,7 @@ import Testing
 
 @Suite struct ServerTests {
     private func server(_ status: NEVPNStatus, auto: Bool = false, _ request: Server.Request? = nil) -> Server {
-        Server(name: "Home", endpoint: "192.0.2.1:51820", status: status, isAutoConnect: auto, request: request)
+        Server(name: "Home", endpoint: "192.0.2.1:51820", status: status, isKeptOn: auto, request: request)
     }
 
     /// macOS tries again and again, so the status alone would make the switch jump back and forth.
@@ -32,9 +32,61 @@ import Testing
         #expect(server(.connected, auto: true, .init(name: "Office", isOn: false)).isOn)
     }
 
+    @Test func isDeletedOnlyWhenItCarriesNothing() {
+        #expect(server(.connected, auto: true).whyNotDeleted != nil && server(.disconnected, auto: true).whyNotDeleted != nil)
+        // Being replaced, it looks off but still carries the traffic.
+        #expect(server(.connected, auto: true, .init(name: "Office", isOn: true)).whyNotDeleted != nil)
+        #expect(server(.connected, auto: true, .init(name: "Home", isOn: false)).whyNotDeleted == nil)
+        #expect(server(.disconnected).whyNotDeleted == nil && server(.disconnecting).whyNotDeleted == nil)
+    }
+
     @Test func noticesWhatWasDoneInSystemSettings() {
         #expect(server(.connected).isOn && server(.connecting).isOn)
         #expect(!server(.disconnected).isOn && !server(.disconnecting).isOn && server(.disconnected).whenPressed.isOn)
+    }
+}
+
+@MainActor @Suite struct RequestTests {
+    private final class Log { var lines: [String] = [] }
+    private let log = Log(), on = Server.Request(name: "Home", isOn: true), off = Server.Request(name: "Home", isOn: false)
+
+    @Test(.timeLimit(.minutes(1))) func lastPressWins() async {
+        let requests = Requests {}
+        requests.start(on, action: { [log] in
+            log.lines.append("on")
+            do { try await Task.sleep(for: .seconds(600)) } catch { log.lines.append("stopped"); throw error }
+        }, isDone: { true }, failed: { [log] _ in log.lines.append("failed") })
+        while log.lines.isEmpty { await Task.yield() }
+        requests.start(off, action: { [log] in log.lines.append("off") }, isDone: { true }, failed: { [log] _ in log.lines.append("failed") })
+        #expect(requests.current == off)
+        await requests.finish()
+        // The first ends before the second begins, and says nothing about having been stopped.
+        #expect(log.lines == ["on", "stopped", "off"] && requests.current == nil)
+    }
+
+    @Test(.timeLimit(.minutes(1))) func lastsUntilMacOSShowsIt() async {
+        var looks = 0
+        var current: [Server.Request?] = []
+        let requests = Requests(limit: .seconds(50)) {}
+        requests.start(off, action: {}, isDone: { current.append(requests.current); looks += 1; return looks == 3 }, failed: { _ in })
+        await requests.finish()
+        #expect(looks == 3 && current == [off, off, off])
+        // But not for ever.
+        let hasty = Requests(limit: .milliseconds(50)) {}
+        hasty.start(off, action: {}, isDone: { false }, failed: { _ in })
+        await hasty.finish()
+        #expect(hasty.current == nil)
+    }
+
+    @Test(.timeLimit(.minutes(1))) func tellsWhatFailedBeforeItEnds() async {
+        var changes = 0
+        let requests = Requests { changes += 1 }
+        requests.start(on, action: { throw TunnelError.serverNotFound }, isDone: { true }, failed: { [log, on] error in
+            #expect(requests.current == on)
+            log.lines.append(error.localizedDescription)
+        })
+        await requests.finish()
+        #expect(log.lines == [TunnelError.serverNotFound.localizedDescription] && changes == 2)
     }
 }
 
@@ -109,6 +161,24 @@ import Testing
         let copy = try start(":")
         defer { end(copy) }
         #expect(!Copy.quit([copy], patience: .milliseconds(200), ask: { _ in }, force: { _ in }))
+    }
+}
+
+@Suite struct PlaceTests {
+    /// A real disk image, opened where only this test sees it.
+    @Test func knowsADiskThatCannotBeWritten() throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "vnp-" + UUID().uuidString)
+        let disk = folder.appending(path: "disk"), image = folder.appending(path: "VNP.dmg"), app = folder.appending(path: "source/VNP.test")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        for new in [app, disk] { try FileManager.default.createDirectory(at: new, withIntermediateDirectories: true) }
+        // Without rights to the folder it is still a place to stay, like Applications for someone who is no administrator.
+        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: app.path)
+        #expect(!Place.isTemporary(app))
+        try run("/usr/bin/hdiutil", "create", "-quiet", "-fs", "HFS+", "-srcfolder", app.deletingLastPathComponent().path, image.path)
+        try run("/usr/bin/hdiutil", "attach", image.path, "-quiet", "-readonly", "-nobrowse", "-noautoopen", "-mountpoint", disk.path)
+        defer { try? run("/usr/bin/hdiutil", "detach", disk.path, "-quiet", "-force") }
+        #expect(Place.isTemporary(disk.appending(path: "VNP.test")))
+        #expect(!Place.isTemporary(URL(filePath: "/nowhere/VNP.app")))
     }
 }
 

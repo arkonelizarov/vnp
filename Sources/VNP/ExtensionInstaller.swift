@@ -25,7 +25,7 @@ final class ExtensionInstaller: NSObject, OSSystemExtensionRequestDelegate {
 
     nonisolated func request(_ request: OSSystemExtensionRequest, didFailWithError error: Error) {
         let isMisplaced = (error as? OSSystemExtensionError)?.code == .unsupportedParentBundleLocation
-        report(.failed(isMisplaced ? "Move VNP to the Applications folder."
+        report(.failed(isMisplaced ? Place.moveFirst
                                    : Problem.text(for: error, otherwise: "macOS did not start VNP. Restart your Mac and try again.")))
     }
 
