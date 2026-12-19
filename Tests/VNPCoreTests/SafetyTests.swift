@@ -196,7 +196,8 @@ import Testing
         func latest(_ status: Int, _ headers: [String: String]) async throws -> Release {
             try await Release.latest(of: "a/b", in: session { request in
                 let isRight = request.url?.absoluteString == "https://github.com/a/b/releases/latest" && request.httpMethod == "HEAD" && !request.httpShouldHandleCookies
-                return isRight ? .init(status: status, headers: headers) : .init(status: 400)
+                // Whoever goes there finds a page, not an answer.
+                return isRight ? .init(status: status, headers: headers) : .init(status: request.url?.absoluteString == page ? 200 : 400)
             })
         }
         #expect(try await latest(302, ["Location": page]).version == Version("0.6.0"))
@@ -221,6 +222,14 @@ import Testing
         await #expect(throws: TunnelError("The answer is too long.")) { try await download("4") }
         await #expect(throws: TunnelError("The download failed.")) { try await download("6") }
         await #expect(throws: TunnelError("GitHub did not answer.")) { try await download("5", status: 404) }
+        // GitHub keeps the files elsewhere. Only https may lead there.
+        func download(from place: String) async throws -> Data {
+            try await release.download(in: session { request in
+                request.url == release.zip ? .init(status: 302, headers: ["Location": place]) : .init(status: 200, headers: ["Content-Length": "5"], body: Data("hello".utf8))
+            })
+        }
+        #expect(try await download(from: "https://example.com/file") == Data("hello".utf8))
+        await #expect(throws: TunnelError("GitHub did not answer.")) { try await download(from: "http://example.com/file") }
         let offline = await #expect(throws: URLError.self) { try await release.download(in: session { _ in nil }) }
         #expect(offline?.code == .notConnectedToInternet)
     }
@@ -262,6 +271,12 @@ private final class FakeInternet: URLProtocol {
               let response = HTTPURLResponse(url: url, statusCode: answer.status, httpVersion: nil, headerFields: answer.headers) else {
             client?.urlProtocol(self, didFailWithError: URLError(.notConnectedToInternet))
             return
+        }
+        if [301, 302, 303, 307, 308].contains(answer.status), let place = answer.headers["Location"].flatMap(URL.init) {
+            // The same question at another place. Whether it is asked there is up to the app.
+            var next = request
+            next.url = place
+            client?.urlProtocol(self, wasRedirectedTo: next, redirectResponse: response)
         }
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
         client?.urlProtocol(self, didLoad: answer.body)
