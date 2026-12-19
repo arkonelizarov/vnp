@@ -12,6 +12,12 @@ if [[ ${1:-} == --release && -n $(git status --porcelain) ]]; then
 	exit 1
 fi
 
+# The disk image is made last, and its name must be free.
+if [[ ${1:-} == --release && -e /Volumes/VNP ]]; then
+	echo "Eject the disk VNP first." >&2
+	exit 1
+fi
+
 # The tests need neither the engine nor the icon.
 if [[ ${1:-} == --test ]]; then
 	xcodegen generate --quiet
@@ -74,6 +80,12 @@ if [[ ${1:-} == --release ]]; then
 			scripts/dmg/dmg.sh build/release.noindex/app/VNP.app build/VNP.dmg
 			echo "Ready: build/VNP.zip and build/VNP.dmg. The app in both is signed and notarized; the image itself is not signed,"
 			echo "because that needs a Developer ID certificate on this Mac."
+			# Without these a crash report of this build cannot be read. The next build leaves them alone.
+			info=build/release.noindex/app/VNP.app/Contents/Info.plist
+			symbols=build/symbols/$(plutil -extract CFBundleShortVersionString raw "$info")-$(plutil -extract CFBundleVersion raw "$info")-$(git rev-parse --short HEAD)
+			mkdir -p "$symbols"
+			ditto "$archive/dSYMs" "$symbols"
+			echo "Debug symbols: $symbols. Keep them."
 			finished=1
 			exit 0
 		fi

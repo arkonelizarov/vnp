@@ -64,7 +64,7 @@ The rules VNP is built and reviewed by. Short version: [SECURITY-STANDARD-SUMMAR
 
 - 5.1. Configs with keys, by the extension.
 - 5.2. The server addresses that were found, by the extension.
-- 5.3. The chosen server and the switches, in the settings.
+- 5.3. The chosen server, the switches and the random numbers of configs still to be deleted, in the settings.
 
 ## 6. Network connections beyond the common ones
 

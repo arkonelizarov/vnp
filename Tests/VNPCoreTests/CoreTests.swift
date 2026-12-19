@@ -317,19 +317,22 @@ private final class FakeManager: NETunnelProviderManager, @unchecked Sendable {
     nonisolated(unsafe) var isRemoved = false
     nonisolated(unsafe) var saves = 0
     nonisolated(unsafe) var refusal: (any Error)?
+    nonisolated(unsafe) var onSave: () -> Void = {}
     /// It is saved but cannot be read back.
     nonisolated(unsafe) var isUnreadable = false
+    nonisolated(unsafe) var cannotBeRemoved = false
     override func saveToPreferences(completionHandler: (@Sendable ((any Error)?) -> Void)? = nil) {
         if let refusal { return completionHandler?(refusal) ?? () }
         saves += 1
+        onSave()
         completionHandler?(nil)
     }
     override func loadFromPreferences(completionHandler: @escaping @Sendable ((any Error)?) -> Void) {
         completionHandler(isUnreadable ? NSError(domain: NEVPNErrorDomain, code: 1) : nil)
     }
     override func removeFromPreferences(completionHandler: (@Sendable ((any Error)?) -> Void)? = nil) {
-        isRemoved = true
-        completionHandler?(nil)
+        isRemoved = !cannotBeRemoved
+        completionHandler?(cannotBeRemoved ? NSError(domain: NEVPNErrorDomain, code: 1) : nil)
     }
 }
 
@@ -377,16 +380,77 @@ private struct FakeClient: ConfigKeeping {
         #expect(manager.isRemoved && client.deleted.withLock { $0.count } == 1)
     }
 
+    @Test func keepsTheConfigOfAProfileThatStays() async {
+        let manager = FakeManager(), client = FakeClient(isWorking: true), leftovers = Leftovers(defaults: FakeDefaults())
+        manager.isUnreadable = true
+        manager.cannotBeRemoved = true
+        await #expect(throws: (any Error).self) { try await add("192.0.2.1:51820", to: manager, client: client, leftovers: leftovers) }
+        #expect(client.deleted.withLock { $0.isEmpty } && leftovers.all.isEmpty)
+    }
+
+    @Test func notesAConfigBeforeItsProfileExists() async throws {
+        let defaults = FakeDefaults(), manager = FakeManager()
+        nonisolated(unsafe) var noted: [String] = []
+        manager.onSave = { noted = defaults.object(forKey: "leftovers") as? [String] ?? [] }
+        _ = try await add("192.0.2.1:51820", to: manager, client: FakeClient(isWorking: true), leftovers: Leftovers(defaults: defaults))
+        // Had VNP been ended there, the next start would delete the key.
+        #expect(noted.count == 1 && noted.first == SystemTunnel(manager).configID)
+        #expect(Leftovers(defaults: defaults).all.isEmpty)
+    }
+
+    @Test func movesAnOldConfigOrLeavesItAsItWas() async throws {
+        func old() -> FakeManager {
+            let manager = FakeManager(), settings = NETunnelProviderProtocol()
+            settings.providerConfiguration = ["autoConnect": true]
+            settings.passwordReference = Data([1])
+            manager.protocolConfiguration = settings
+            return manager
+        }
+        func migrate(_ manager: FakeManager, _ client: FakeClient, _ leftovers: Leftovers) async throws {
+            try await SystemTunnel(manager).migrate(extensionID: "com.example.vnp.network", client: client, leftovers: leftovers) { _ in conf() }
+        }
+        let client = FakeClient(isWorking: true), leftovers = Leftovers(defaults: FakeDefaults())
+        let moved = old()
+        try await migrate(moved, client, leftovers)
+        #expect(SystemTunnel(moved).configID != nil && moved.isOnDemandEnabled && client.deleted.withLock { $0.isEmpty })
+        let refused = old()
+        refused.refusal = TunnelError("No.")
+        await #expect(throws: (any Error).self) { try await migrate(refused, client, leftovers) }
+        // The next try starts from the beginning, and no second copy of the key stays behind.
+        #expect(SystemTunnel(refused).configID == nil && SystemTunnel(refused).isAutoConnect && client.deleted.withLock { $0.count } == 1)
+        let unread = old()
+        unread.isUnreadable = true
+        await #expect(throws: (any Error).self) { try await migrate(unread, client, leftovers) }
+        #expect(SystemTunnel(unread).configID != nil && client.deleted.withLock { $0.count } == 1 && leftovers.all.isEmpty)
+    }
+
+    @Test func leavesAnotherVPNAppAlone() async throws {
+        let other = FakeManager(), home = FakeManager(), client = FakeClient(isWorking: true)
+        _ = try await add("192.0.2.1:51820", to: other, autoConnect: false, client: client)
+        _ = try await add("192.0.2.1:51820", to: home, client: client)
+        let tunnels = [SystemTunnel(other), SystemTunnel(home)]
+        #expect(SystemTunnel.missing(in: tunnels) === tunnels[1])
+        // macOS does this when another VPN app takes over.
+        home.isEnabled = false
+        #expect(SystemTunnel.missing(in: tunnels) == nil)
+        #expect(SystemTunnel.missing(in: []) == nil)
+    }
+
     @Test func deletesLeftoverKeysLater() async {
-        let leftovers = Leftovers(defaults: FakeDefaults()), working = FakeClient(isWorking: true)
+        let defaults = FakeDefaults(), leftovers = Leftovers(defaults: defaults), working = FakeClient(isWorking: true)
         await #expect(throws: (any Error).self) { try await add("192.0.2.1:51820", to: FakeManager(), client: FakeClient(isWorking: false), leftovers: leftovers) }
         #expect(leftovers.all.count == 1)
         leftovers.note("in use")
         let lost = leftovers.all[0]
-        await leftovers.clean(inUse: ["in use"], client: FakeClient(isWorking: false))
-        #expect(leftovers.all == [lost])
-        await leftovers.clean(inUse: ["in use"], client: working)
-        #expect(leftovers.all.isEmpty && working.deleted.withLock { $0 } == [lost])
+        // Noted since VNP was opened: a server may just be using it.
+        await leftovers.clean(inUse: [], client: working)
+        #expect(leftovers.all.count == 2 && working.deleted.withLock { $0.isEmpty })
+        let next = Leftovers(defaults: defaults)
+        next.note("being added")
+        await next.clean(inUse: ["in use"], client: FakeClient(isWorking: false))
+        #expect(next.all == [lost, "being added"])
+        await next.clean(inUse: ["in use"], client: working)
+        #expect(next.all == ["being added"] && working.deleted.withLock { $0 } == [lost])
     }
 
     @Test func noticesWhenAnotherAppTookOver() async throws {

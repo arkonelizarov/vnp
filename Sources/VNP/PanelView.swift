@@ -33,7 +33,7 @@ struct PanelView: View {
     /// needs attention and is not about one server takes the status's place.
     private var header: some View {
         Group {
-            if let problem {
+            if let problem = model.problem {
                 // A longer text takes two smaller lines, which fit in the space around the header.
                 ViewThatFits(in: .horizontal) {
                     NoticeLine(text: problem).font(.callout.weight(.semibold))
@@ -43,7 +43,7 @@ struct PanelView: View {
                 approval
             } else {
                 HStack(alignment: .firstTextBaseline) {
-                    Text(title).font(.headline)
+                    Text(model.title).font(.headline)
                     Spacer(minLength: 8)
                     Text(traffic ?? " ")
                         .font(.caption.monospacedDigit())
@@ -58,32 +58,15 @@ struct PanelView: View {
         .frame(height: 19)
     }
 
-    private var problem: String? {
-        if let notice = model.notice, notice.server == nil { return notice.text }
-        if case .failed(let reason) = model.extensionState { return reason }
-        return nil
-    }
-
     private var approval: some View {
         HStack(spacing: 6) {
-            Text("Allow VNP in System Settings.").font(.callout).foregroundStyle(.secondary)
+            Text(AppModel.approval).font(.callout).foregroundStyle(.secondary)
             Spacer(minLength: 4)
             Button("Open") { model.openExtensionSettings() }
                 .controlSize(.small)
                 .accessibilityHint("Opens Login Items & Extensions. VNP is under Network Extensions.")
         }
         .frame(height: 18)
-    }
-
-    private var title: String {
-        if model.adding > 0 { return "Adding…" }
-        return switch model.current?.status {
-        case .connecting: "Connecting…"
-        case .reasserting: "Reconnecting…"
-        case .disconnecting: "Disconnecting…"
-        case .connected: model.statistics.map { $0.lastHandshake == nil } == true ? "Waiting for server" : "Connected"
-        default: "Disconnected"
-        }
     }
 
     /// Traffic while connected. The server's name is already in the list, or there is only one.
@@ -114,10 +97,15 @@ struct PanelView: View {
                 Button("From Clipboard") { model.importClipboard() }
             } label: {
                 Label("Add a server", systemImage: "plus").labelStyle(.iconOnly)
+                    .frame(width: 28, height: 28)
+                    .contentShape(Rectangle())
             }
-            .menuStyle(.borderlessButton)
+            .menuStyle(.button)
+            .buttonStyle(.plain)
             .menuIndicator(.hidden)
             .fixedSize()
+            // Easier to hit than it looks, without taking more room.
+            .padding(EdgeInsets(top: -6.25, leading: -4, bottom: -6.25, trailing: -3))
             .onHover { hover(.add, $0) }
             Spacer()
                 .overlay(alignment: hovered == .add ? .leading : .trailing) { tip }
@@ -203,10 +191,16 @@ private struct FooterButton: View {
     }
 }
 
-/// One server in the list. Its switch, or a click on the row, turns it on or off; right-click deletes it.
+/// One server in the list. Its switch, or a click on the row, turns it on or off. A right-click, the Delete key or
+/// the cross, which shows when the row is pointed at or chosen with the keyboard, deletes it.
 private struct ServerRow: View {
     @ObservedObject var model: AppModel
     let server: Server
+    @State private var isHovered = false
+    @State private var isCrossHovered = false
+    @FocusState private var isSwitchChosen: Bool
+    @FocusState private var isCrossChosen: Bool
+    private var showsCross: Bool { isHovered || isSwitchChosen || isCrossChosen }
 
     var body: some View {
         HStack(spacing: 8) {
@@ -224,24 +218,60 @@ private struct ServerRow: View {
                     .frame(height: 15)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
+                // A long text ends before the cross instead of moving.
+                .mask {
+                    HStack(spacing: 0) {
+                        Rectangle()
+                        if showsCross {
+                            LinearGradient(colors: [.black, .clear], startPoint: .leading, endPoint: .trailing).frame(width: 12)
+                            Color.clear.frame(width: 22)
+                        }
+                    }
+                }
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             // The switch does the same; one of them is enough for the keyboard and VoiceOver.
             .focusable(false)
             .accessibilityHidden(true)
+            .overlay(alignment: .trailing) { cross }
             Toggle(server.name, isOn: Binding(get: { server.isOn }, set: { _ in model.press(server) }))
                 .toggleStyle(.switch)
                 .controlSize(.small)
                 .tint(.green)
                 .labelsHidden()
+                .focused($isSwitchChosen)
                 .accessibilityHint(notice ?? server.endpoint)
                 .accessibilityAction(named: "Delete") { model.remove(server) }
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 5)
         .background(server.isOn ? Color.green.opacity(0.08) : .clear, in: RoundedRectangle(cornerRadius: 8))
+        .contentShape(Rectangle())
+        .onHover { isHovered = $0 }
+        .onKeyPress(keys: [.delete, .deleteForward]) { _ in
+            // Not while the key is still being handled, and not in a task: all others would wait for the answer.
+            RunLoop.main.perform(inModes: [.default]) { MainActor.assumeIsolated { model.remove(server) } }
+            return .handled
+        }
         .contextMenu { Button("Delete…", role: .destructive) { model.remove(server) } }
+        // The window closes without telling where the pointer went.
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) { _ in isHovered = false }
+    }
+
+    private var cross: some View {
+        Button { model.remove(server) } label: {
+            Image(systemName: "xmark")
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(.primary.opacity(isCrossHovered ? 1 : 0.6))
+                .frame(width: 28, height: 28)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .focused($isCrossChosen)
+        .onHover { isCrossHovered = $0 }
+        .accessibilityLabel("Delete \(server.name)")
+        .opacity(showsCross ? 1 : 0)
     }
 
     private var notice: String? { model.notice?.server == server.name ? model.notice?.text : nil }

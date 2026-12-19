@@ -25,12 +25,33 @@ public final class SystemTunnel {
     /// switched off. Switched on, macOS would block the lookup that could still find it.
     public static func add(_ config: TunnelConfig, name: String, autoConnect: Bool, extensionID: String, client: some ConfigKeeping,
                            leftovers: Leftovers = Leftovers(), manager: NETunnelProviderManager = NETunnelProviderManager()) async throws -> Bool {
+        try await store(config, client: client, leftovers: leftovers) { id in
+            try await add(config, id: id, name: name, autoConnect: autoConnect, extensionID: extensionID, client: client, manager: manager)
+        }
+    }
+
+    /// There is a profile that needs its config, although something went wrong.
+    private struct Kept: Error { let reason: any Error }
+
+    /// Gives the extension a config and makes a profile for it. Without the profile the config goes again: it holds a key.
+    /// It is noted before, so that this also works after VNP was ended halfway.
+    private static func store<Result>(_ config: TunnelConfig, client: some ConfigKeeping, leftovers: Leftovers,
+                                      makeProfile: (String) async throws -> Result) async throws -> Result {
         let id = UUID().uuidString
+        leftovers.note(id)
         do {
             try await client.save(config, id: id)
-            return try await add(config, id: id, name: name, autoConnect: autoConnect, extensionID: extensionID, client: client, manager: manager)
+            let result = try await makeProfile(id)
+            leftovers.forget(id)
+            return result
+        } catch let error as Kept {
+            leftovers.forget(id)
+            throw error.reason
         } catch {
-            do { try await client.remove(id: id) } catch { leftovers.note(id) }
+            do {
+                try await client.remove(id: id)
+                leftovers.forget(id)
+            } catch { Problem.note(error, while: "The config is deleted at the next start.") }
             throw error
         }
     }
@@ -47,9 +68,11 @@ public final class SystemTunnel {
         manager.protocolConfiguration = settings
         manager.localizedDescription = name
         manager.isEnabled = true
-        do { try await SystemTunnel(manager).save(onDemand: autoConnect && isFound) } catch {
-            // Saved but not loaded again: without its config such a profile would only block the internet.
-            do { try await manager.removeFromPreferences() } catch { Problem.note(error, while: "There was no profile to take back.") }
+        manager.setOnDemand(autoConnect && isFound)
+        try await manager.saveToPreferences()
+        do { try await manager.loadFromPreferences() } catch {
+            // Without its config the profile would only block the internet, so they go or stay together.
+            do { try await manager.removeFromPreferences() } catch { throw Kept(reason: error) }
             throw error
         }
         return isFound || !autoConnect
@@ -95,6 +118,11 @@ public final class SystemTunnel {
         try await connect()
     }
 
+    /// The server that should be on, while none is.
+    public static func missing(in tunnels: [SystemTunnel]) -> SystemTunnel? {
+        tunnels.allSatisfy(\.isOff) ? tunnels.first(where: \.isKeptOn) : nil
+    }
+
     public var isOff: Bool { [.disconnected, .invalid].contains(status) }
 
     /// Why the last connection ended, if macOS knows.
@@ -132,13 +160,23 @@ public final class SystemTunnel {
     }
 
     /// VNP 0.2 kept the config in the user's keychain, which the system extension cannot read.
-    public func migrate(extensionID: String, client: ConfigClient) async throws {
+    public func migrate(extensionID: String, client: some ConfigKeeping) async throws {
+        try await migrate(extensionID: extensionID, client: client, leftovers: Leftovers(), load: TunnelKeychain.load)
+    }
+
+    func migrate(extensionID: String, client: some ConfigKeeping, leftovers: Leftovers, load: (Data) throws -> String) async throws {
         guard configID == nil, let settings, let reference = settings.passwordReference else { return }
-        let id = UUID().uuidString
-        try await client.save(TunnelConfig(parsing: TunnelKeychain.load(reference: reference)), id: id)
-        settings.providerBundleIdentifier = extensionID
-        settings.providerConfiguration = ["autoConnect": isAutoConnect, "id": id]
-        try await save(onDemand: isAutoConnect)
+        let old = settings.providerConfiguration
+        try await Self.store(TunnelConfig(parsing: load(reference)), client: client, leftovers: leftovers) { id in
+            settings.providerBundleIdentifier = extensionID
+            settings.providerConfiguration = ["autoConnect": isAutoConnect, "id": id]
+            manager.setOnDemand(isAutoConnect)
+            do { try await manager.saveToPreferences() } catch {
+                settings.providerConfiguration = old
+                throw error
+            }
+            do { try await manager.loadFromPreferences() } catch { throw Kept(reason: error) }
+        }
     }
 
     /// Deletes the old keychain copy once the new extension has connected with its own. The key goes
@@ -165,8 +203,7 @@ public final class SystemTunnel {
     }
 
     private func save(onDemand: Bool) async throws {
-        manager.onDemandRules = [NEOnDemandRuleConnect()]
-        manager.isOnDemandEnabled = onDemand
+        manager.setOnDemand(onDemand)
         try await manager.saveToPreferences()
         // A profile must be loaded again before it can be started.
         try await manager.loadFromPreferences()
@@ -182,6 +219,14 @@ private extension ConfigKeeping {
         let found = await find(hosts, within: isKnown ? 2 : 5)
         try Task.checkCancellation()
         return try await remember(found, id: id)
+    }
+}
+
+private extension NETunnelProviderManager {
+    /// Whether macOS connects it by itself, again and again.
+    func setOnDemand(_ isOn: Bool) {
+        onDemandRules = [NEOnDemandRuleConnect()]
+        isOnDemandEnabled = isOn
     }
 }
 

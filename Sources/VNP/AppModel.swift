@@ -83,6 +83,8 @@ final class AppModel: ObservableObject {
     /// The window does not take the keyboard from someone who has gone on to another app, unless that is `soon` after they asked.
     var showWindow: (_ isSoon: Bool) -> Void = { _ in }
     @Published private(set) var adding = 0
+    /// Until the servers have been read, nothing is known about their state.
+    private(set) var hasRead = false
 
     init() {
         selectedName = UserDefaults.standard.string(forKey: "selected")
@@ -133,7 +135,6 @@ final class AppModel: ObservableObject {
 
     private func start() async {
         await reload()
-        await leftovers.clean(inUse: tunnels.compactMap(\.configID), client: client)
         for tunnel in tunnels {
             do {
                 try await tunnel.migrate(extensionID: extensionID, client: client)
@@ -148,20 +149,28 @@ final class AppModel: ObservableObject {
             if let name = serverToTurnOn { connect(name) }
         }
         if isStillOff, let name = serverToTurnOn { notice = Notice(server: name, text: TunnelError.shouldBeOn.localizedDescription) }
+        // Last, because the extension may take its time, and only when it is known which configs are in use.
+        if await reload() { await leftovers.clean(inUse: tunnels.compactMap(\.configID), client: client) }
     }
 
     /// A server that should be on, while none is and nobody is changing that.
     private var serverToTurnOn: String? {
-        guard requests.current == nil, deleting.isEmpty, tunnels.allSatisfy({ [.disconnected, .invalid].contains($0.status) }) else { return nil }
-        return tunnels.first(where: \.isAutoConnect)?.name
+        requests.current == nil && deleting.isEmpty ? SystemTunnel.missing(in: tunnels)?.name : nil
     }
 
-    private func reload() async {
-        do { tunnels = try await SystemTunnel.loadAll() } catch { notice = Notice(text: Self.unread(error)) }
+    /// Returns whether the servers could be read.
+    @discardableResult private func reload() async -> Bool {
+        var isRead = true
+        do { tunnels = try await SystemTunnel.loadAll() } catch {
+            notice = Notice(text: Self.unread(error))
+            isRead = false
+        }
         // A server that was already on when VNP opened has not just connected.
         for tunnel in tunnels where lastStatus[tunnel.name] == nil { lastStatus[tunnel.name] = tunnel.status }
         publish()
+        hasRead = true
         updateStatisticsLoop()
+        return isRead
     }
 
     private func publish() {
@@ -288,7 +297,7 @@ final class AppModel: ObservableObject {
                         try await loadTunnels()
                         let isWanted = await confirm(config, name: name)
                         asked = .now
-                        guard isWanted else { return }
+                        guard isWanted else { continue }
                         showWindow(true)
                     }
                     try await add(text, name: name)
@@ -397,7 +406,10 @@ final class AppModel: ObservableObject {
         let alert = NSAlert()
         alert.messageText = "Delete “\(server.name)”?"
         alert.informativeText = "The config and its private key will be deleted from this Mac. This cannot be undone."
-        alert.addButton(withTitle: "Delete")
+        let delete = alert.addButton(withTitle: "Delete")
+        delete.hasDestructiveAction = true
+        // Return must not delete anything. Escape cancels.
+        delete.keyEquivalent = ""
         alert.addButton(withTitle: "Cancel")
         NSApp.activate(ignoringOtherApps: true)
         let isConfirmed = alert.runModal() == .alertFirstButtonReturn
@@ -414,6 +426,8 @@ final class AppModel: ObservableObject {
             do {
                 guard tunnel.isOff, !tunnel.isKeptOn else { throw TunnelError("Still connected. Try again in a moment.") }
                 try await tunnel.remove(client: client)
+                // Not for a moment back in the list.
+                tunnels.removeAll { $0 === tunnel }
             } catch { notice = Notice(server: server.name, text: Problem.text(for: error, otherwise: "Could not delete it. Try again.")) }
             deleting.remove(server.name)
             await reload()

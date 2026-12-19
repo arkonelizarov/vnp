@@ -1,3 +1,4 @@
+import Accessibility
 import Combine
 import NetworkExtension
 import SwiftUI
@@ -15,6 +16,7 @@ final class VNPApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var watching: Set<AnyCancellable> = []
     private var lastClosed = ContinuousClock.now - .seconds(1)
     private var hasLaunched = false
+    private var announcements = Announcements()
 
     static func main() {
         // Before the model exists: it installs the extension and may connect.
@@ -32,6 +34,8 @@ final class VNPApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
         item.button?.sendAction(on: .leftMouseDown)
         motion.$position.sink { [item] in item.button?.image = Logo.menuBarImage($0) }.store(in: &watching)
         model.$servers.sink { [weak self] in self?.updateIcon($0) }.store(in: &watching)
+        // It tells before the change; a moment later all of it can be read.
+        model.objectWillChange.receive(on: DispatchQueue.main).sink { [weak self] in self?.announce() }.store(in: &watching)
         panel.delegate = self
         panel.onClose = { [weak self] in self?.hide() }
         model.isWindowInUse = { [panel] in !panel.mayRestart }
@@ -76,6 +80,13 @@ final class VNPApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
         item.button?.setAccessibilityLabel("VNP: \(state)")
     }
 
+    /// What others see change, VoiceOver says.
+    private func announce() {
+        if let news = announcements.next(state: model.hasRead ? model.title : nil, message: model.message) {
+            AccessibilityNotification.Announcement(news).post()
+        }
+    }
+
     // MARK: - Window
 
     @objc private func toggle() {
@@ -86,15 +97,19 @@ final class VNPApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     private func show() {
         guard !panel.isVisible else { return panel.makeKeyAndOrderFront(nil) }
-        guard let icon = item.button?.window?.frame, let screen = item.button?.window?.screen ?? .main else { return }
         model.isPanelOpen = true
-        panel.open(below: icon, on: screen)
+        panel.open(under: item.isVisible ? item.button?.window?.frame : nil)
+        // The button drops its highlight when the mouse goes up, which ends its own event loop.
+        RunLoop.main.perform(inModes: [.default]) { [weak self] in
+            MainActor.assumeIsolated { if let self, self.panel.isVisible { self.item.button?.highlight(true) } }
+        }
     }
 
     @objc private func hide() {
         guard panel.isVisible else { return }
         lastClosed = .now
         panel.orderOut(nil)
+        item.button?.highlight(false)
         model.isPanelOpen = false
     }
 

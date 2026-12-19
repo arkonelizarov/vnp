@@ -37,6 +37,8 @@ targets:
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         LSUIElement: true
+        LSApplicationCategoryType: public.app-category.utilities
+        NSHumanReadableCopyright: Copyright © 2026 VNP authors. MIT License.
         VNPService: $(SERVICE)
         VNPTeam: $(DEVELOPMENT_TEAM)
         VNPUpdateRepository: $(VNP_UPDATE_REPOSITORY)
@@ -65,6 +67,7 @@ targets:
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         CFBundlePackageType: SYSX
+        NSHumanReadableCopyright: Copyright © 2026 VNP authors. MIT License.
         NSSystemExtensionUsageDescription: VNP uses this extension to run your WireGuard VPN.
         VNPAppID: $(VNP_BUNDLE_ID)
         VNPTeam: $(DEVELOPMENT_TEAM)

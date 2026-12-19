@@ -147,15 +147,26 @@ import Testing
         #expect(first.isRunning && !Copy(pid: first.pid, started: first.started - 1).isRunning && Copy(pid: 1) == nil)
     }
 
-    @Test func asksFirstAndForcesOnlyWhatStays() throws {
-        let polite = try start(":"), stubborn = try start("trap '' TERM")
-        defer { end(polite, stubborn) }
+    @Test func asksFirst() throws {
+        let copy = try start(":")
+        defer { end(copy) }
+        // Long enough for a busy Mac. It goes on as soon as the copy has ended.
+        #expect(Copy.quit([copy], patience: .seconds(30), ask: { kill($0.pid, SIGTERM) }, force: { _ in Issue.record("It had quit.") }))
+        #expect(!copy.isRunning)
+    }
+
+    @Test func forcesOnlyWhatStays() throws {
+        let gone = try start(":"), stubborn = try start("trap '' TERM")
+        defer { end(gone, stubborn) }
+        end(gone)
+        let deadline = ContinuousClock.now + .seconds(30)
+        while gone.isRunning, .now < deadline { usleep(10_000) }
         var forced: [Copy] = []
-        #expect(Copy.quit([polite, stubborn], patience: .seconds(3), ask: { kill($0.pid, SIGTERM) }, force: {
+        #expect(Copy.quit([gone, stubborn], patience: .milliseconds(200), ask: { if $0 == stubborn { kill($0.pid, SIGTERM) } }, force: {
             forced.append($0)
             kill($0.pid, SIGKILL)
         }))
-        #expect(forced == [stubborn] && !polite.isRunning && !stubborn.isRunning)
+        #expect(forced == [stubborn] && !stubborn.isRunning)
     }
 
     @Test func doesNotWaitForEver() throws {
@@ -205,5 +216,66 @@ import Testing
         #expect(Problem.disconnect(TunnelError.serverNotFound) == TunnelError.serverNotFound.localizedDescription)
         #expect(Problem.disconnect(system(NEVPNConnectionErrorDomain, NEVPNConnectionError.noNetworkAvailable.rawValue)) == "No internet connection")
         #expect(Problem.disconnect(system(NEVPNConnectionErrorDomain, 1)) == "Could not connect")
+    }
+}
+
+struct WindowPlaceTests {
+    private let size = CGSize(width: 290, height: 170)
+    private let main = WindowPlace.Screen(frame: CGRect(x: 0, y: 0, width: 1440, height: 900), visible: CGRect(x: 0, y: 70, width: 1440, height: 805))
+    private let second = WindowPlace.Screen(frame: CGRect(x: 1440, y: 0, width: 1920, height: 1080), visible: CGRect(x: 1440, y: 0, width: 1920, height: 1055))
+    private var corner: CGRect { CGRect(x: 1440 - 290 - 8, y: 875 - 6 - 170, width: 290, height: 170) }
+    private func place(_ icon: CGRect?) -> CGRect { WindowPlace.frame(for: size, under: icon, on: [main, second]) }
+    private func icon(x: Double, y: Double = 876) -> CGRect { CGRect(x: x, y: y, width: 30, height: 24) }
+
+    @Test func hangsUnderTheIcon() {
+        #expect(place(icon(x: 900)) == CGRect(x: 915 - 145, y: 875 - 6 - 170, width: 290, height: 170))
+        // Its top stays where it is when the height changes.
+        #expect(WindowPlace.frame(for: CGSize(width: 290, height: 300), under: icon(x: 900), on: [main]).maxY == place(icon(x: 900)).maxY)
+    }
+
+    @Test func staysOnTheScreenOfTheIcon() {
+        #expect(place(icon(x: 1410)).maxX == 1432)
+        #expect(place(icon(x: 0)).minX == 8)
+        #expect(place(icon(x: 1440, y: 1056)).minX == 1448)
+        #expect(place(icon(x: 3300, y: 1056)).maxX == 3352)
+    }
+
+    @Test func opensInTheCornerWithoutAnIcon() {
+        #expect(place(nil) == corner)
+        // Pushed out of every screen by macOS or by an app that tidies up the menu bar.
+        #expect(place(icon(x: -4000)) == corner)
+        #expect(place(icon(x: 900, y: 5000)) == corner)
+        #expect(place(.zero.offsetBy(dx: 0, dy: -50)) == corner)
+    }
+
+    @Test func isWholeOnTheScreenWhateverItsHeight() {
+        for height in [10.0, 170, 700, 790] {
+            for icon in [nil, icon(x: 900), icon(x: 1430)] {
+                #expect(main.visible.contains(WindowPlace.frame(for: CGSize(width: 290, height: height), under: icon, on: [main])))
+            }
+        }
+        #expect(WindowPlace.frame(for: size, under: nil, on: []).size == size)
+    }
+}
+
+struct AnnouncementsTests {
+    @Test func saysWhatIsNewOnce() {
+        var announcements = Announcements()
+        #expect(announcements.next(state: nil, message: nil) == nil)
+        // The first state is what VNP found, not a change.
+        #expect(announcements.next(state: "Connected", message: nil) == nil)
+        #expect(announcements.next(state: "Connected", message: nil) == nil)
+        #expect(announcements.next(state: "Disconnected", message: nil) == "Disconnected")
+        #expect(announcements.next(state: "Disconnected", message: "Home: Could not connect") == "Home: Could not connect")
+        #expect(announcements.next(state: "Disconnected", message: "Home: Could not connect") == nil)
+        #expect(announcements.next(state: "Connecting…", message: nil) == "Connecting…")
+        // After another try the same message is news again.
+        #expect(announcements.next(state: "Disconnected", message: "Home: Could not connect") == "Disconnected, Home: Could not connect")
+    }
+
+    @Test func saysAMessageBeforeTheStateIsKnown() {
+        var announcements = Announcements()
+        #expect(announcements.next(state: nil, message: "Move VNP to Applications.") == "Move VNP to Applications.")
+        #expect(announcements.next(state: "Disconnected", message: "Move VNP to Applications.") == nil)
     }
 }
