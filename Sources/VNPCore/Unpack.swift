@@ -19,10 +19,11 @@ public enum Unpack {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let unzip = Process()
         unzip.executableURL = URL(filePath: "/usr/bin/ditto")
-        unzip.arguments = ["-x", "-k", file.path, folder.path]
+        // Without these, data hidden beside a file would not count towards the size, and rules of the archive could forbid the removal.
+        unzip.arguments = ["-x", "-k", "--norsrc", "--noextattr", "--noacl", file.path, folder.path]
         try unzip.run()
         defer {
-            // Nothing may be written any more once the caller removes the folder.
+            // Nothing should be written any more once the caller removes the folder. This waits for the end, but at most five seconds.
             if unzip.isRunning {
                 kill(unzip.processIdentifier, SIGKILL)
                 // Not `waitUntilExit`: here it sometimes never returned, although the process had ended.
@@ -53,22 +54,37 @@ public enum Unpack {
     }
 
     private static func unlock(_ folder: URL) {
-        // Links are not followed: they are not folders here.
-        guard (try? FileManager.default.attributesOfItem(atPath: folder.path)[.type] as? FileAttributeType) == .typeDirectory else { return }
-        try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder.path)
-        for name in (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? [] { unlock(folder.appending(path: name)) }
+        // A folder is named before it is opened, so it can still be unlocked. Links are not followed.
+        _ = walk(folder) { if Int32($0.fts_info) == FTS_D { chmod($0.fts_path, 0o700) } }
     }
 
     /// A folder that cannot be looked into could hold anything, so it counts as damaged.
     private static func size(of folder: URL) throws -> Int {
-        var isHidden = false
-        let files = FileManager.default.enumerator(at: folder, includingPropertiesForKeys: [.fileSizeKey]) { _, error in
+        var size = 0, isHidden = false
+        let isComplete = walk(folder) { entry in
+            switch Int32(entry.fts_info) {
             // Something that was just renamed or removed is no reason: the next look counts it.
-            if (error as? CocoaError)?.code == .fileReadNoPermission { isHidden = true }
-            return true
+            case FTS_DNR, FTS_ERR, FTS_NS: if entry.fts_errno != ENOENT { isHidden = true }
+            case FTS_D, FTS_DP: break
+            default: size += Int(entry.fts_statp.pointee.st_size)
+            }
         }
-        let size = files?.reduce(0) { $0 + ((try? ($1 as? URL)?.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0) } ?? 0
-        guard !isHidden else { throw Failure.damaged }
+        guard isComplete, !isHidden else { throw Failure.damaged }
         return size
+    }
+
+    /// Everything inside, and whether the end was reached. Not `FileManager`: it does not tell about files named “._something”.
+    private static func walk(_ folder: URL, _ visit: (FTSENT) -> Void) -> Bool {
+        let path = strdup(folder.path)
+        defer { free(path) }
+        var paths = [path, nil]
+        guard path != nil, let tree = fts_open(&paths, FTS_PHYSICAL | FTS_NOCHDIR, nil) else { return false }
+        defer { fts_close(tree) }
+        errno = 0
+        while let entry = fts_read(tree) {
+            visit(entry.pointee)
+            errno = 0
+        }
+        return errno == 0
     }
 }

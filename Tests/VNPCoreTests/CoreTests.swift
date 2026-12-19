@@ -546,7 +546,7 @@ private final class FakeDefaults: UserDefaults, @unchecked Sendable {
         try Data(count: 3_000_000).write(to: source.appending(path: "big"))
         let pack = Process()
         pack.executableURL = URL(filePath: "/usr/bin/ditto")
-        pack.arguments = ["-c", "-k", "--keepParent", source.path, zip.path]
+        pack.arguments = ["-c", "-k", "--norsrc", "--noextattr", "--keepParent", source.path, zip.path]
         try pack.run()
         pack.waitUntilExit()
         // The archive itself is tiny: only its contents are large.
