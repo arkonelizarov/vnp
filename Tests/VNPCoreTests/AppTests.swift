@@ -57,25 +57,58 @@ import Testing
     }
 }
 
-@Suite struct OnlyCopyTests {
-    @Test func endsOnlyCopiesOpenedBefore() {
-        let start: [pid_t: Double] = [10: 100, 20: 200, 30: 300, 31: 300]
-        func outdated(_ own: pid_t) -> [pid_t] { OnlyCopy.outdated([10, 20, 30, 31, 99], own: own) { start[$0].map(Date.init(timeIntervalSince1970:)) } }
-        #expect(outdated(20) == [10])
-        // Opened at the same moment: exactly one of the two stays.
-        #expect(outdated(30) == [10, 20] && outdated(31) == [10, 20, 30])
-        #expect(outdated(10).isEmpty && outdated(99).isEmpty)
+@Suite struct CopyTests {
+    /// A process that says when it is ready, so that nobody asks it to end too early.
+    private func start(_ script: String) throws -> Copy {
+        let process = Process(), output = Pipe()
+        process.executableURL = URL(filePath: "/bin/sh")
+        process.arguments = ["-c", script + "; echo ready; while :; do /bin/sleep 0.1; done"]
+        process.standardOutput = output
+        try process.run()
+        #expect(output.fileHandleForReading.readData(ofLength: 5) == Data("ready".utf8))
+        return try #require(Copy(pid: process.processIdentifier))
     }
 
-    @Test func knowsWhenAProcessStarted() async throws {
-        let child = Process()
-        child.executableURL = URL(filePath: "/bin/sleep")
-        child.arguments = ["60"]
-        try child.run()
-        defer { child.terminate() }
-        let own = ProcessInfo.processInfo.processIdentifier
-        #expect(OnlyCopy.outdated([own, child.processIdentifier], own: child.processIdentifier) == [own])
-        #expect(OnlyCopy.outdated([own, child.processIdentifier], own: own).isEmpty)
+    private func end(_ copies: Copy...) { for copy in copies where copy.isRunning { kill(copy.pid, SIGKILL) } }
+
+    @Test func keepsTheCopyStartedLast() {
+        let first = Copy(pid: 900, started: 1), second = Copy(pid: 50, started: 2), third = Copy(pid: 60, started: 2)
+        // macOS lists this copy too.
+        #expect(first.toQuit(among: []) == [] && first.toQuit(among: [first]) == [])
+        #expect(second.toQuit(among: [first, second]) == [first])
+        #expect(first.toQuit(among: [first, second]) == nil)
+        // Whatever they see of each other, in any order, exactly one stays.
+        let all = [first, second, third]
+        for copies in [all, all.reversed(), [second, third, first]] {
+            #expect(copies.filter { $0.toQuit(among: copies) != nil } == [third])
+        }
+        #expect(third.toQuit(among: all) == [first, second])
+    }
+
+    @Test func readsWhenAProcessWasStarted() throws {
+        let first = try start(":"), second = try start(":")
+        defer { end(first, second) }
+        #expect(second.toQuit(among: [first, second]) == [first])
+        #expect(first.toQuit(among: [first, second]) == nil)
+        // Another process may get the same number later, and some belong to others.
+        #expect(first.isRunning && !Copy(pid: first.pid, started: first.started - 1).isRunning && Copy(pid: 1) == nil)
+    }
+
+    @Test func asksFirstAndForcesOnlyWhatStays() throws {
+        let polite = try start(":"), stubborn = try start("trap '' TERM")
+        defer { end(polite, stubborn) }
+        var forced: [Copy] = []
+        #expect(Copy.quit([polite, stubborn], patience: .seconds(3), ask: { kill($0.pid, SIGTERM) }, force: {
+            forced.append($0)
+            kill($0.pid, SIGKILL)
+        }))
+        #expect(forced == [stubborn] && !polite.isRunning && !stubborn.isRunning)
+    }
+
+    @Test func doesNotWaitForEver() throws {
+        let copy = try start(":")
+        defer { end(copy) }
+        #expect(!Copy.quit([copy], patience: .milliseconds(200), ask: { _ in }, force: { _ in }))
     }
 }
 

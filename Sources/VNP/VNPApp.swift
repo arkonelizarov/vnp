@@ -17,25 +17,12 @@ final class VNPApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var hasLaunched = false
 
     static func main() {
+        // Before the model exists: it installs the extension and may connect.
+        OneCopy.keep([Bundle.main.bundleIdentifier ?? ""])
         NSApplication.shared.delegate = shared
         NSApplication.shared.setActivationPolicy(.accessory)
-        endOlderCopies()
         NSApplication.shared.mainMenu = .shortcuts(app: "VNP", target: shared, close: #selector(hide))
         NSApplication.shared.run()
-    }
-
-    /// Such as one opened from Downloads before it was moved to Applications. The VPN goes on without any of them.
-    private static func endOlderCopies() {
-        let all = NSRunningApplication.runningApplications(withBundleIdentifier: Bundle.main.bundleIdentifier ?? "")
-        let outdated = OnlyCopy.outdated(all.map(\.processIdentifier), own: ProcessInfo.processInfo.processIdentifier)
-        for app in all where outdated.contains(app.processIdentifier) {
-            app.terminate()
-            // Three seconds to end by itself, then one more after it was forced to.
-            for tenth in 0..<40 where kill(app.processIdentifier, 0) == 0 {
-                if tenth == 30 { app.forceTerminate() }
-                usleep(100_000)
-            }
-        }
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
