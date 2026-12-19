@@ -54,7 +54,8 @@ import Testing
         let requests = Requests {}
         requests.start(on, action: { [log] in
             log.lines.append("on")
-            do { try await Task.sleep(for: .seconds(600)) } catch { log.lines.append("stopped"); throw error }
+            // Long enough to be stopped, short enough to end by itself if nobody does that.
+            do { try await Task.sleep(for: .seconds(5)) } catch { log.lines.append("stopped"); throw error }
         }, isDone: { true }, failed: { [log] _ in log.lines.append("failed") })
         while log.lines.isEmpty { await Task.yield() }
         requests.start(off, action: { [log] in log.lines.append("off") }, isDone: { true }, failed: { [log] _ in log.lines.append("failed") })
@@ -67,7 +68,7 @@ import Testing
     @Test(.timeLimit(.minutes(1))) func lastsUntilMacOSShowsIt() async {
         var looks = 0
         var current: [Server.Request?] = []
-        let requests = Requests(limit: .seconds(50)) {}
+        let requests = Requests(limit: .seconds(20)) {}
         requests.start(off, action: {}, isDone: { current.append(requests.current); looks += 1; return looks == 3 }, failed: { _ in })
         await requests.finish()
         #expect(looks == 3 && current == [off, off, off])

@@ -404,14 +404,23 @@ private final class FakeInternet: URLProtocol {
 private final class FakeService: NSObject, NSXPCListenerDelegate, ConfigServiceProtocol, @unchecked Sendable {
     private let lock = NSLock()
     private var noted: [String] = []
+    private var connections: [NSXPCConnection] = []
     /// Takes every question and never answers.
     var isSilent = false
     var calls: [String] { lock.withLock { noted } }
+    /// Hangs up, so that a client that waits for ever fails its test instead of holding up all the others.
+    func hangUp(after time: Duration) -> Task<Void, any Error> {
+        Task {
+            try await Task.sleep(for: time)
+            for connection in lock.withLock({ connections }) { connection.invalidate() }
+        }
+    }
     private func note(_ call: String) { lock.withLock { noted.append(call) } }
 
     func listener(_ listener: NSXPCListener, shouldAcceptNewConnection connection: NSXPCConnection) -> Bool {
         connection.exportedInterface = NSXPCInterface(with: ConfigServiceProtocol.self)
         connection.exportedObject = self
+        lock.withLock { connections.append(connection) }
         connection.resume()
         return true
     }
@@ -467,8 +476,10 @@ private final class FakeService: NSObject, NSXPCListenerDelegate, ConfigServiceP
     @Test(.timeLimit(.minutes(1))) func doesNotWaitForEverForAnAnswer() async throws {
         defer { listener.invalidate() }
         service.isSilent = true
-        let client = try client(limit: .milliseconds(100))
+        let client = try client(limit: .milliseconds(100)), start = ContinuousClock.now, rescue = service.hangUp(after: .seconds(30))
+        defer { rescue.cancel() }
         await #expect(throws: TunnelError.self) { try await client.hosts(id: "") }
+        #expect(ContinuousClock.now - start < .seconds(25))
         // Nothing but the greeting, which may not even have arrived in time.
         #expect(service.calls.allSatisfy { $0 == "hello" })
     }
@@ -476,13 +487,14 @@ private final class FakeService: NSObject, NSXPCListenerDelegate, ConfigServiceP
     @Test func stopsWaitingWhenNobodyWantsTheAnswer() async throws {
         defer { listener.invalidate() }
         service.isSilent = true
-        let client = try client(limit: .seconds(60)), start = ContinuousClock.now
+        let client = try client(limit: .seconds(60)), start = ContinuousClock.now, rescue = service.hangUp(after: .seconds(30))
+        defer { rescue.cancel() }
         let question = Task { try await client.hosts(id: "") }
-        while service.calls.isEmpty, ContinuousClock.now - start < .seconds(60) { try await Task.sleep(for: .milliseconds(5)) }
+        while service.calls.isEmpty, ContinuousClock.now - start < .seconds(4) { try await Task.sleep(for: .milliseconds(5)) }
         let cancelled = ContinuousClock.now
         question.cancel()
         await #expect(throws: (any Error).self) { try await question.value }
-        #expect(ContinuousClock.now - cancelled < .seconds(40))
+        #expect(ContinuousClock.now - cancelled < .seconds(25))
     }
 
     @Test func isRefusedByTheExtension() async throws {
