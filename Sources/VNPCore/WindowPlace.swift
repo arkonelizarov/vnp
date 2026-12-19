@@ -16,7 +16,8 @@ public enum WindowPlace {
     /// Always whole on one screen, as long as it fits. The first of the screens is the main one.
     public static func frame(for size: CGSize, under icon: CGRect?, on screens: [Screen]) -> CGRect {
         let found = icon.flatMap { icon in
-            screens.first { $0.frame.contains(CGPoint(x: icon.midX, y: icon.midY)) }.map { (icon, $0.visible) }
+            // Only in the menu bar: for a moment macOS puts a new icon in the bottom corner of the screen.
+            screens.first { $0.frame.contains(CGPoint(x: icon.midX, y: icon.midY)) && icon.maxY >= $0.visible.maxY }.map { (icon, $0.visible) }
         }
         guard let area = found?.1 ?? screens.first?.visible else { return CGRect(origin: .zero, size: size) }
         let x = found.map { $0.0.midX - size.width / 2 } ?? .infinity

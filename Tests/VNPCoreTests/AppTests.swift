@@ -246,6 +246,8 @@ struct WindowPlaceTests {
         #expect(place(icon(x: -4000)) == corner)
         #expect(place(icon(x: 900, y: 5000)) == corner)
         #expect(place(.zero.offsetBy(dx: 0, dy: -50)) == corner)
+        // Where macOS puts a new icon for a moment.
+        #expect(place(icon(x: 0, y: 0)) == corner)
     }
 
     @Test func isWholeOnTheScreenWhateverItsHeight() {

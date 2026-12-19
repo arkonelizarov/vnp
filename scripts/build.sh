@@ -73,6 +73,20 @@ if [[ ${1:-} == --release ]]; then
 	echo "Uploaded. Waiting for Apple's check…"
 	for _ in $(seq 1 60); do
 		if xcodebuild -exportNotarizedApp -archivePath "$archive" -exportPath build/release.noindex/app >/dev/null 2>&1; then
+			# Without its symbols a crash report of this build cannot be read. They lie outside build/, which may be deleted at any time.
+			app=build/release.noindex/app/VNP.app
+			uuids() { xcrun dwarfdump --uuid "$@" | awk '{ print $2 }'; }
+			for program in "$app"/Contents/MacOS/* "$app"/Contents/Library/SystemExtensions/*/Contents/MacOS/*; do
+				id=$(uuids "$program")
+				if [[ -z $id || $(uuids "$archive"/dSYMs/*.dSYM) != *"$id"* ]]; then
+					echo "The debug symbols do not belong to $program." >&2
+					exit 1
+				fi
+			done
+			info=$app/Contents/Info.plist
+			symbols=symbols/$(plutil -extract CFBundleShortVersionString raw "$info")-$(plutil -extract CFBundleVersion raw "$info")-$(git rev-parse --short HEAD)
+			mkdir -p "$symbols"
+			ditto "$archive/dSYMs" "$symbols"
 			# Without --norsrc the archive would hold "._" files, and the signature would break after a plain unzip.
 			ditto -c -k --norsrc --keepParent build/release.noindex/app/VNP.app build/VNP.zip
 			unzip -q build/VNP.zip -d build/release.noindex/unzipped
@@ -80,11 +94,6 @@ if [[ ${1:-} == --release ]]; then
 			scripts/dmg/dmg.sh build/release.noindex/app/VNP.app build/VNP.dmg
 			echo "Ready: build/VNP.zip and build/VNP.dmg. The app in both is signed and notarized; the image itself is not signed,"
 			echo "because that needs a Developer ID certificate on this Mac."
-			# Without these a crash report of this build cannot be read. The next build leaves them alone.
-			info=build/release.noindex/app/VNP.app/Contents/Info.plist
-			symbols=build/symbols/$(plutil -extract CFBundleShortVersionString raw "$info")-$(plutil -extract CFBundleVersion raw "$info")-$(git rev-parse --short HEAD)
-			mkdir -p "$symbols"
-			ditto "$archive/dSYMs" "$symbols"
 			echo "Debug symbols: $symbols. Keep them."
 			finished=1
 			exit 0
