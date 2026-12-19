@@ -116,6 +116,30 @@ import Testing
         #expect(Unpack.app(named: "VNP.app", in: folder.appending(path: "real")) != nil)
     }
 
+    @Test func refusesAndRemovesALockedFolder() async throws {
+        defer { Unpack.remove(folder) }
+        let inner = folder.appending(path: "inner"), locked = inner.appending(path: "locked"), zip = folder.appending(path: "locked.zip")
+        try FileManager.default.createDirectory(at: locked, withIntermediateDirectories: true)
+        try Data(count: 100_000).write(to: locked.appending(path: "large"))
+        try FileManager.default.setAttributes([.posixPermissions: 0o300], ofItemAtPath: locked.path)
+        // Named one by one, because the folder cannot be listed.
+        try run("/usr/bin/zip", "-q", zip.path, "locked", "locked/large", in: inner)
+        let out = folder.appending(path: "out")
+        await #expect(throws: Unpack.Failure.damaged) { try await Unpack.zip(zip, to: out, maxSize: 1000) }
+        let mode = try FileManager.default.attributesOfItem(atPath: out.appending(path: "locked").path)[.posixPermissions] as? Int
+        #expect(mode == 0o300)
+        Unpack.remove(out)
+        #expect(!FileManager.default.fileExists(atPath: out.path))
+        // A link inside does not lead the removal outside.
+        let other = folder.appending(path: "other"), links = folder.appending(path: "links")
+        for made in [other, links] { try FileManager.default.createDirectory(at: made, withIntermediateDirectories: true) }
+        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: other.path)
+        try FileManager.default.createSymbolicLink(at: links.appending(path: "link"), withDestinationURL: other)
+        Unpack.remove(links)
+        #expect(!FileManager.default.fileExists(atPath: links.path))
+        #expect(try FileManager.default.attributesOfItem(atPath: other.path)[.posixPermissions] as? Int == 0o500)
+    }
+
     /// It once hung now and then although the tool had long been stopped, and then VNP looked for no more updates.
     @Test func alwaysComesBackAfterStopping() async throws {
         defer { try? FileManager.default.removeItem(at: folder) }
