@@ -1,4 +1,5 @@
 import Foundation
+import os
 import Security
 import Testing
 @testable import VNPCore
@@ -170,16 +171,70 @@ import Testing
         #expect(count == lanes * tries)
     }
 
-    @Test func reportsWhyNothingCame() async throws {
-        let configuration = URLSessionConfiguration.ephemeral
+    @Test func readsOnlyAVersionOfItsOwnRepository() throws {
+        let good = try Release(repository: "a/b", location: "https://github.com/a/b/releases/tag/v0.6.10")
+        #expect(good.version == Version("0.6.10") && good.zip.absoluteString == "https://github.com/a/b/releases/download/v0.6.10/VNP.zip")
+        for bad in ["http://github.com/a/b/releases/tag/v0.6.0", "https://example.com/a/b/releases/tag/v0.6.0", "https://github.com.example.com/a/b/releases/tag/v0.6.0",
+                    "https://me@github.com/a/b/releases/tag/v0.6.0", "https://github.com:443/a/b/releases/tag/v0.6.0", "https://github.com/x/b/releases/tag/v0.6.0",
+                    "https://github.com/a/x/releases/tag/v0.6.0", "/a/b/releases/tag/v0.6.0", "https://github.com/a/b/releases", "https://github.com/a/b/releases/tag/",
+                    "https://github.com/a/b/releases/tag/v"] { #expect(throws: TunnelError.self, "\(bad)") { try Release(repository: "a/b", location: bad) } }
+        for bad in ["", "v0.6.0", "0.6.0/", "0.6.0/../v0.7.0", "0.6.0?a", "0.6.0#a", "0.6.0 ", "0.6.0-beta", "0.6.", ".6", "0..6", "-1.0", "+1.0", "01.0", "1.2.3.4.5", "٣.0", "99999999999999999999"] {
+            #expect(throws: TunnelError.self, "\(bad)") { try Release(repository: "a/b", location: "https://github.com/a/b/releases/tag/v" + bad) }
+        }
+    }
+
+    private func session(_ answer: @escaping FakeInternet.Answering) -> URLSession {
+        let configuration = URLSessionConfiguration.ephemeral, id = UUID().uuidString
+        FakeInternet.answers.withLock { $0[id] = answer }
         configuration.protocolClasses = [FakeInternet.self]
-        let session = URLSession(configuration: configuration)
-        func fetch(_ path: String) async throws -> Data { try await session.fetch(URLRequest(url: #require(URL(string: "https://example.com/\(path)"))), limit: 5) }
-        #expect(try await fetch("good") == Data("hello".utf8))
-        let offline = await #expect(throws: URLError.self) { try await fetch("offline") }
+        configuration.httpAdditionalHeaders = [FakeInternet.name: id]
+        return URLSession(configuration: configuration)
+    }
+
+    @Test func asksForTheNewestVersion() async throws {
+        let page = "https://github.com/a/b/releases/tag/v0.6.0"
+        func latest(_ status: Int, _ headers: [String: String]) async throws -> Release {
+            try await Release.latest(of: "a/b", in: session { request in
+                let isRight = request.url?.absoluteString == "https://github.com/a/b/releases/latest" && request.httpMethod == "HEAD" && !request.httpShouldHandleCookies
+                return isRight ? .init(status: status, headers: headers) : .init(status: 400)
+            })
+        }
+        #expect(try await latest(302, ["Location": page]).version == Version("0.6.0"))
+        for status in [200, 301, 303, 307, 308, 403, 404, 429, 500] { await #expect(throws: TunnelError.self, "\(status)") { try await latest(status, ["Location": page]) } }
+        await #expect(throws: TunnelError.self) { try await latest(302, [:]) }
+        await #expect(throws: TunnelError.self) { try await latest(302, ["Location": "https://github.com/x/b/releases/tag/v0.6.0"]) }
+        await #expect(throws: URLError.self) { try await Release.latest(of: "a/b", in: session { _ in nil }) }
+    }
+
+    @Test func downloadsExactlyWhatWasAnnounced() async throws {
+        let release = try Release(repository: "a/b", location: "https://github.com/a/b/releases/tag/v0.6.0")
+        func download(_ length: String?, _ body: String = "hello", status: Int = 200) async throws -> Data {
+            try await release.download(in: session { request in
+                guard request.url == release.zip else { return .init(status: 400) }
+                return .init(status: status, headers: length.map { ["Content-Length": $0] } ?? [:], body: Data(body.utf8))
+            })
+        }
+        #expect(try await download("5") == Data("hello".utf8))
+        for length in [nil, "0", "-5", "five", String(Release.maxSize + 1)] {
+            await #expect(throws: TunnelError("The download has a wrong size."), "\(length ?? "none")") { try await download(length) }
+        }
+        await #expect(throws: TunnelError("The answer is too long.")) { try await download("4") }
+        await #expect(throws: TunnelError("The download failed.")) { try await download("6") }
+        await #expect(throws: TunnelError("GitHub did not answer.")) { try await download("5", status: 404) }
+        let offline = await #expect(throws: URLError.self) { try await release.download(in: session { _ in nil }) }
         #expect(offline?.code == .notConnectedToInternet)
-        await #expect(throws: TunnelError("GitHub did not answer.")) { try await fetch("missing") }
-        await #expect(throws: TunnelError("The answer is too long.")) { try await fetch("long") }
+    }
+
+    @Test func followsOnlyWhereItMay() async throws {
+        let from = try #require(URL(string: "https://github.com/a")), session = URLSession(configuration: .ephemeral), task = session.dataTask(with: from)
+        let answer = try #require(HTTPURLResponse(url: from, statusCode: 302, httpVersion: nil, headerFields: nil))
+        func follows(_ areFollowed: Bool, _ to: String) async throws -> Bool {
+            await Redirects(areFollowed: areFollowed).urlSession(session, task: task, willPerformHTTPRedirection: answer, newRequest: URLRequest(url: try #require(URL(string: to)))) != nil
+        }
+        #expect(try await follows(true, "https://example.com/VNP.zip"))
+        #expect(try await !follows(true, "http://example.com/VNP.zip"))
+        #expect(try await !follows(true, "file:///etc/hosts"))
+        #expect(try await !follows(false, "https://example.com/VNP.zip"))
     }
 
     @Test func passesOnABrokenConnection() async {
@@ -193,17 +248,23 @@ import Testing
 
 /// Answers instead of the real network.
 private final class FakeInternet: URLProtocol {
+    struct Answer { var status: Int, headers: [String: String] = [:], body = Data() }
+    /// Nothing means that there is no internet.
+    typealias Answering = @Sendable (URLRequest) -> Answer?
+    static let name = "X-Test", answers = OSAllocatedUnfairLock<[String: Answering]>(initialState: [:])
+
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func stopLoading() {}
     override func startLoading() {
-        guard let url = request.url, url.lastPathComponent != "offline",
-              let response = HTTPURLResponse(url: url, statusCode: url.lastPathComponent == "missing" ? 404 : 200, httpVersion: nil, headerFields: nil) else {
+        let id = request.value(forHTTPHeaderField: Self.name) ?? ""
+        guard let answer = Self.answers.withLock({ $0[id] })?(request), let url = request.url,
+              let response = HTTPURLResponse(url: url, statusCode: answer.status, httpVersion: nil, headerFields: answer.headers) else {
             client?.urlProtocol(self, didFailWithError: URLError(.notConnectedToInternet))
             return
         }
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-        client?.urlProtocol(self, didLoad: Data((url.lastPathComponent == "long" ? "hello!" : "hello").utf8))
+        client?.urlProtocol(self, didLoad: answer.body)
         client?.urlProtocolDidFinishLoading(self)
     }
 }

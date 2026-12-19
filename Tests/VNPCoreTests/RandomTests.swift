@@ -97,17 +97,21 @@ private struct Dice: RandomNumberGenerator {
 
     @Test(.timeLimit(.minutes(10))) func understandsOrRefusesAnswersFromGitHub() {
         var dice = Dice(state: seed)
-        let good = Array(#"{"tag_name":"v0.6.0","assets":[{"name":"VNP.zip","size":1700000,"browser_download_url":"https://example.com/VNP.zip"}]}"#.utf8)
-        let pieces = ["-1", "1e99", "99999999999999999999", "null", "[]", "{}", "\"", "http:", "file:", "..", "v", "\u{0}", "\\u0000"].map { Array($0.utf8) }
+        let good = "https://github.com/a/b/releases/tag/v0.6.0"
+        let pieces = ["-1", "+1", "01", "1e9", "99999999999999999999", "..", "/", "//", "@", "?", "#", "%2e", "%", "http:", "v", "\u{0}", "\n", "٣", "１", "github.com"]
         for _ in 0..<3000 * rounds {
-            var bytes = good
+            var text = good
             for _ in 0..<Int.random(in: 1...3, using: &dice) {
-                let start = Int.random(in: 0...bytes.count, using: &dice), end = min(bytes.count, start + Int.random(in: 0...4, using: &dice))
-                bytes.replaceSubrange(start..<end, with: Bool.random(using: &dice) ? pieces.randomElement(using: &dice)! : [UInt8.random(in: 0...255, using: &dice)])
+                // Mostly in the version, where changes may be right.
+                let first = Bool.random(using: &dice) ? 0 : text.count / 2
+                let start = text.index(text.startIndex, offsetBy: Int.random(in: first...text.count, using: &dice))
+                let end = text.index(start, offsetBy: Int.random(in: 0...4, using: &dice), limitedBy: text.endIndex) ?? text.endIndex
+                text.replaceSubrange(start..<end, with: Bool.random(using: &dice) ? pieces.randomElement(using: &dice)! : String(Int.random(in: 0...9, using: &dice)))
             }
-            guard let release = try? Release(json: Data(bytes)) else { continue }
-            #expect(release.zip.scheme == "https" && (1...Release.maxSize).contains(release.size), hint)
-            #expect(Version(release.version.description) == release.version, hint)
+            guard let release = try? Release(repository: "a/b", location: text) else { continue }
+            let name = release.version.description
+            #expect(text == "https://github.com/a/b/releases/tag/v" + name && !name.isEmpty && name.utf8.allSatisfy { "0123456789.".utf8.contains($0) }, hint)
+            #expect(release.zip.absoluteString == "https://github.com/a/b/releases/download/v\(name)/VNP.zip", hint)
         }
     }
 

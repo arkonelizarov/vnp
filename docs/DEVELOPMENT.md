@@ -63,7 +63,7 @@ While its window is open, it also asks the running tunnel, through macOS, for th
 
 A file is written aside and then put in place, so a failure leaves the old one. The configs are not copied to another Mac: add them there again.
 
-**Network.** The app asks `api.github.com` for the latest release, downloads it from GitHub, and looks up server names before connecting. The
+**Network.** The app asks `github.com` for the latest release, downloads it from there, and looks up server names before connecting. The
 extension looks them up too and talks to the VPN server. Nothing else.
 
 **From start to end.** The app opens, turns Auto-launch on the first time, installs its extension and loads the profiles. If a server should be on

@@ -54,7 +54,7 @@ final class Updater {
         let folder = FileManager.default.temporaryDirectory.appending(path: "VNP-update-" + UUID().uuidString)
         defer { Unpack.remove(folder) }
         do {
-            let release = try await latestRelease()
+            let release = try await Release.latest(of: repository, in: session)
             if current < release.version {
                 // Also when macOS runs a fresh download from a read-only place.
                 guard FileManager.default.isWritableFile(atPath: Bundle.main.bundleURL.deletingLastPathComponent().path) else {
@@ -85,16 +85,9 @@ final class Updater {
         }
     }
 
-    private func latestRelease() async throws -> Release {
-        var request = URLRequest(url: URL(string: "https://api.github.com/repos/\(repository)/releases/latest")!)
-        request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
-        return try Release(json: try await session.fetch(request, limit: 1_000_000))
-    }
-
     /// Off the main thread, like `verify`: both take a while.
     nonisolated private func download(_ release: Release, to folder: URL) async throws -> URL {
-        let zip = try await session.fetch(URLRequest(url: release.zip), limit: release.size)
-        guard zip.count == release.size else { throw TunnelError("The download failed.") }
+        let zip = try await release.download(in: session)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let file = folder.appending(path: "VNP.zip")
         try zip.write(to: file)

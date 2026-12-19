@@ -538,21 +538,6 @@ private final class FakeDefaults: UserDefaults, @unchecked Sendable {
         #expect(Version("") == nil && Version("v1.x") == nil && Version("1.-2") == nil && Version("1..2") == nil)
     }
 
-    private func release(tag: String = "v0.6.0", name: String = "VNP.zip", size: Int = 1_700_000, url: String = "https://example.com/VNP.zip") throws -> Release {
-        let body: [String: Any] = ["tag_name": tag, "assets": [["name": name, "size": size, "browser_download_url": url]]]
-        return try Release(json: JSONSerialization.data(withJSONObject: body))
-    }
-
-    @Test func readsOnlyASensibleRelease() throws {
-        let good = try release()
-        #expect(good.version == Version("0.6.0") && good.size == 1_700_000)
-        #expect(throws: TunnelError.self) { try release(tag: "latest") }
-        #expect(throws: TunnelError.self) { try release(name: "Other.zip") }
-        #expect(throws: TunnelError.self) { try release(url: "http://example.com/VNP.zip") }
-        for size in [0, -1, Release.maxSize + 1] { #expect(throws: TunnelError.self) { try release(size: size) } }
-        #expect(throws: (any Error).self) { try Release(json: Data("<html>".utf8)) }
-    }
-
     @Test func unpacksOnlyWithinItsLimits() async throws {
         let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: folder) }
