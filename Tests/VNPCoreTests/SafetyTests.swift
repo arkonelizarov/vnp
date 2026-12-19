@@ -464,7 +464,7 @@ private final class FakeService: NSObject, NSXPCListenerDelegate, ConfigServiceP
         #expect(service.calls == ["save", "routesAllTraffic", "hosts", "remember", "remove"].flatMap { ["hello", $0] })
     }
 
-    @Test func doesNotWaitForEverForAnAnswer() async throws {
+    @Test(.timeLimit(.minutes(1))) func doesNotWaitForEverForAnAnswer() async throws {
         defer { listener.invalidate() }
         service.isSilent = true
         let client = try client(limit: .milliseconds(100))
@@ -475,12 +475,13 @@ private final class FakeService: NSObject, NSXPCListenerDelegate, ConfigServiceP
     @Test func stopsWaitingWhenNobodyWantsTheAnswer() async throws {
         defer { listener.invalidate() }
         service.isSilent = true
-        let client = try client(limit: .seconds(600)), start = ContinuousClock.now
+        let client = try client(limit: .seconds(60)), start = ContinuousClock.now
         let question = Task { try await client.hosts(id: "") }
         while service.calls.isEmpty, ContinuousClock.now - start < .seconds(60) { try await Task.sleep(for: .milliseconds(5)) }
+        let cancelled = ContinuousClock.now
         question.cancel()
         await #expect(throws: (any Error).self) { try await question.value }
-        #expect(ContinuousClock.now - start < .seconds(120))
+        #expect(ContinuousClock.now - cancelled < .seconds(40))
     }
 
     @Test func isRefusedByTheExtension() async throws {
