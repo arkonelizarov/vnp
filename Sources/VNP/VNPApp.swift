@@ -1,5 +1,7 @@
 import Combine
+import NetworkExtension
 import SwiftUI
+import VNPCore
 
 /// The menu bar icon and the window under it. SwiftUI's own `MenuBarExtra` cannot be opened by the app itself.
 @main
@@ -17,7 +19,23 @@ final class VNPApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
     static func main() {
         NSApplication.shared.delegate = shared
         NSApplication.shared.setActivationPolicy(.accessory)
+        endOlderCopies()
+        NSApplication.shared.mainMenu = .shortcuts(app: "VNP", target: shared, close: #selector(hide))
         NSApplication.shared.run()
+    }
+
+    /// Such as one opened from Downloads before it was moved to Applications. The VPN goes on without any of them.
+    private static func endOlderCopies() {
+        let all = NSRunningApplication.runningApplications(withBundleIdentifier: Bundle.main.bundleIdentifier ?? "")
+        let outdated = OnlyCopy.outdated(all.map(\.processIdentifier), own: ProcessInfo.processInfo.processIdentifier)
+        for app in all where outdated.contains(app.processIdentifier) {
+            app.terminate()
+            // Three seconds to end by itself, then one more after it was forced to.
+            for tenth in 0..<40 where kill(app.processIdentifier, 0) == 0 {
+                if tenth == 30 { app.forceTerminate() }
+                usleep(100_000)
+            }
+        }
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -30,9 +48,13 @@ final class VNPApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
         panel.delegate = self
         panel.onClose = { [weak self] in self?.hide() }
         model.isWindowInUse = { [panel] in !panel.mayRestart }
-        hasLaunched = true
+        // Before that, what there is to see is seen when the window opens anyway.
+        model.showWindow = { [weak self] in if self?.hasLaunched == true { self?.show() } }
         // The menu bar places the icon a moment after launch, and the window hangs under it.
-        if !isQuiet { DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in self?.show() } }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
+            self?.hasLaunched = true
+            if !isQuiet { self?.show() }
+        }
     }
 
     /// Opened again from Finder or Spotlight.
@@ -41,11 +63,9 @@ final class VNPApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
         return false
     }
 
-    /// Config files opened with VNP from Finder.
+    /// Config files opened with VNP from Finder. The window opens once they are dealt with.
     func application(_ application: NSApplication, open urls: [URL]) {
         model.importFiles(urls.filter(\.isFileURL), isAsking: true)
-        // So that the result can be seen. A launch opens the window itself.
-        if hasLaunched { show() }
     }
 
     /// Started by macOS at login or by an update, not by a person: no window then.
@@ -81,7 +101,7 @@ final class VNPApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
         panel.open(below: icon, on: screen)
     }
 
-    private func hide() {
+    @objc private func hide() {
         guard panel.isVisible else { return }
         lastClosed = .now
         panel.orderOut(nil)
@@ -90,4 +110,23 @@ final class VNPApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     /// A click elsewhere closes the window.
     func windowDidResignKey(_ notification: Notification) { hide() }
+}
+
+private extension NSMenu {
+    /// Never seen, but macOS takes the usual shortcuts, such as Command-Q and Command-V, from the main menu.
+    static func shortcuts(app: String, target: AnyObject, close: Selector) -> NSMenu {
+        let main = NSMenu()
+        func add(_ title: String, _ items: [(String, Selector, String)]) -> NSMenu {
+            let menu = NSMenu(title: title)
+            for (name, action, key) in items { menu.addItem(withTitle: name, action: action, keyEquivalent: key) }
+            main.addItem(withTitle: title, action: nil, keyEquivalent: "").submenu = menu
+            return menu
+        }
+        let own = add(app, [("Close", close, "w"), ("Quit \(app)", #selector(NSApplication.terminate), "q")])
+        own.items[0].target = target
+        _ = add("Edit", [("Undo", Selector(("undo:")), "z"), ("Redo", Selector(("redo:")), "Z"), ("Cut", #selector(NSText.cut), "x"),
+                         ("Copy", #selector(NSText.copy(_:)), "c"), ("Paste", #selector(NSText.paste), "v"),
+                         ("Select All", #selector(NSText.selectAll), "a")])
+        return main
+    }
 }

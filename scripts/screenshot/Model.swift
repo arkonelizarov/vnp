@@ -3,15 +3,6 @@ import AppKit
 @preconcurrency import NetworkExtension
 import VNPCore
 
-struct Server: Identifiable, Equatable {
-    let name: String
-    let endpoint: String
-    let status: NEVPNStatus
-    let isAutoConnect: Bool
-    var id: String { name }
-    var isOn: Bool { [.connected, .connecting, .reasserting].contains(status) }
-}
-
 @MainActor final class AppModel: ObservableObject {
     static var count = 1
     static var connected = true
@@ -25,14 +16,11 @@ struct Server: Identifiable, Equatable {
     @Published var autoLaunch = true
     @Published var autoUpdate = true
     @Published var updateNote: String?
-    var extensionState = ExtensionInstaller.State.ready
+    var extensionState = ExtensionState.ready
     var selected: Server? { servers.first }
-    var active: Server? { servers.first(where: \.isOn) }
     var current: Server? { servers.first }
-    var isBusy: Bool { false }
     func openExtensionSettings() {}
-    func toggle() {}
-    func connect(_ name: String) {}
+    func press(_ server: Server) {}
     func importFiles() {}
     func importClipboard() {}
     func remove(_ server: Server) {}

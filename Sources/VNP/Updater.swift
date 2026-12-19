@@ -11,7 +11,7 @@ final class Updater {
     private let repository: String
     private let team: String
     private let bundleID = Bundle.main.bundleIdentifier ?? ""
-    private let current = Version(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "") ?? Version("0")!
+    private let installed = Bundle.main.bundleURL
     private let session: URLSession = {
         // Keeps no cache or cookies on the Mac.
         let configuration = URLSessionConfiguration.ephemeral
@@ -55,10 +55,11 @@ final class Updater {
         defer { Unpack.remove(folder) }
         do {
             let release = try await Release.latest(of: repository, in: session)
+            let current = try Update.version(of: installed)
             if current < release.version {
                 // Also when macOS runs a fresh download from a read-only place.
-                guard FileManager.default.isWritableFile(atPath: Bundle.main.bundleURL.deletingLastPathComponent().path) else {
-                    onNote("Move VNP to Applications to update")
+                guard FileManager.default.isWritableFile(atPath: installed.deletingLastPathComponent().path) else {
+                    onNote("Move VNP to Applications\nto update")
                     return
                 }
                 onNote("Updating to \(release.version)…")
@@ -67,7 +68,7 @@ final class Updater {
                 try await Update.whenUnused(isEnabled: isEnabled, mayRestart: mayRestart) {
                     try await self.verify(app, version: release.version)
                 } install: {
-                    try self.install(app, downloadedTo: folder)
+                    try self.install(app, version: release.version, downloadedTo: folder)
                 }
                 onNote(nil)
                 return
@@ -94,8 +95,7 @@ final class Updater {
         let unpacked = folder.appending(path: "unpacked")
         // VNP takes about 4 MB. Anything far larger is not VNP.
         try await Unpack.zip(file, to: unpacked, maxSize: 200_000_000)
-        guard let app = Unpack.app(named: "VNP.app", in: unpacked) else { throw TunnelError("The download is not a VNP app.") }
-        return app
+        return try Update.app(named: "VNP.app", in: unpacked)
     }
 
     /// Same identifier, same team, Developer ID, notarized, every nested part intact, and the version
@@ -112,16 +112,15 @@ final class Updater {
         guard SecStaticCodeCheckValidity(code, flags, requirement) == errSecSuccess else {
             throw TunnelError("The download is not signed by VNP's developer.")
         }
-        guard let info = AppInfo(app: app), info.identifier == bundleID, info.version == version else {
+        guard AppInfo.isExpected(app, identifier: bundleID, version: version) else {
             throw TunnelError("The download is not the expected version.")
         }
     }
 
     /// Swaps the app in place and opens the new copy quietly, once this one is gone. The new copy
     /// then updates the network extension.
-    private func install(_ app: URL, downloadedTo folder: URL) throws {
-        let installed = Bundle.main.bundleURL
-        try Update.replace(installed, with: app)
+    private func install(_ app: URL, version: Version, downloadedTo folder: URL) throws {
+        try Update.replace(installed, with: app, version: version)
         let reopen = Process()
         reopen.executableURL = URL(filePath: "/bin/sh")
         reopen.arguments = ["-c", Reopen.script(), installed.path, String(ProcessInfo.processInfo.processIdentifier), Self.quietly]

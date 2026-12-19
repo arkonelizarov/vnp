@@ -14,12 +14,43 @@ import Testing
         return app
     }
 
+    private func write(_ version: String, identifier: String = "com.example.vnp", into app: URL) throws {
+        let info = ["CFBundleIdentifier": identifier, "CFBundleShortVersionString": version]
+        try FileManager.default.createDirectory(at: app.appending(path: "Contents"), withIntermediateDirectories: true)
+        try PropertyListSerialization.data(fromPropertyList: info, format: .xml, options: 0).write(to: app.appending(path: "Contents/Info.plist"))
+    }
+
+    @Test func takesOnlyTheAppThatWasPromised() throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let app = try make("VNP.test", holding: "new"), promised = try #require(Version("1.2.3"))
+        #expect(!AppInfo.isExpected(app, identifier: "com.example.vnp", version: promised))
+        try write("1.2.3", into: app)
+        #expect(AppInfo.isExpected(app, identifier: "com.example.vnp", version: promised))
+        #expect(!AppInfo.isExpected(app, identifier: "com.example.other", version: promised))
+        try write("1.2.2", into: app)
+        #expect(!AppInfo.isExpected(app, identifier: "com.example.vnp", version: promised))
+    }
+
+    @Test func takesNothingThatComesWithSomethingElse() throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        #expect(throws: (any Error).self) { try Update.app(named: "VNP.test", in: folder) }
+        let app = try make("VNP.test", holding: "new")
+        #expect(try Update.app(named: "VNP.test", in: folder).path == app.path)
+        for name in ["._VNP.test", ".hidden", "Read me.txt"] {
+            let extra = folder.appending(path: name)
+            try Data().write(to: extra)
+            #expect(throws: TunnelError.self, "\(name)") { try Update.app(named: "VNP.test", in: folder) }
+            try FileManager.default.removeItem(at: extra)
+        }
+        #expect(throws: TunnelError.self) { try Update.app(named: "Other.test", in: folder) }
+    }
+
     private func version(_ app: URL) -> String? { try? String(contentsOf: app.appending(path: "version"), encoding: .utf8) }
 
     @Test func takesOnlyANewerVersion() throws {
         let current = try #require(Version("0.5.4"))
-        for newer in ["v0.5.5", "v0.5.10", "v0.6.0", "v1"] { #expect(try current < #require(Version(newer))) }
-        for other in ["v0.5.4", "v0.5.4.0", "v0.5.3", "v0.4.9", "v0"] { #expect(try !(current < #require(Version(other)))) }
+        for newer in ["v0.5.5", "v0.5.10", "v0.6.0", "v1.0.0"] { #expect(try current < #require(Version(newer))) }
+        for other in ["v0.5.4", "v0.5.3", "v0.4.9", "v0.0.0"] { #expect(try !(current < #require(Version(other)))) }
         #expect(Version("99999999999999999999") == nil && Version("1.2.3.4.5") == nil && Version("0.6.0-beta") == nil)
     }
 
@@ -57,14 +88,26 @@ import Testing
             try? FileManager.default.removeItem(at: folder)
         }
         let installed = try make("VNP.test", holding: "old"), new = try make("new/VNP.test", holding: "new")
-        #expect(throws: (any Error).self) { try Update.replace(installed, with: folder.appending(path: "missing.test")) }
+        let next = try #require(Version("1.0.1"))
+        // Without a version of its own it is not known to be older.
+        #expect(throws: TunnelError.self) { try Update.replace(installed, with: new, version: next) }
+        try write("1.0.0", into: installed)
+        #expect(throws: (any Error).self) { try Update.replace(installed, with: folder.appending(path: "missing.test"), version: next) }
         #expect(version(installed) == "old")
         // A folder where nothing can be changed.
         let locked = try make("locked/VNP.test", holding: "old")
+        try write("1.0.0", into: locked)
         try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: folder.appending(path: "locked").path)
-        #expect(throws: (any Error).self) { try Update.replace(locked, with: new) }
+        #expect(throws: (any Error).self) { try Update.replace(locked, with: new, version: next) }
         #expect(version(locked) == "old" && version(new) == "new")
-        try Update.replace(installed, with: new)
+        // Someone has put this or a newer version there by hand, while the old one was still running.
+        for already in ["1.0.1", "1.1.0"] {
+            try write(already, into: installed)
+            #expect(throws: TunnelError.self) { try Update.replace(installed, with: new, version: next) }
+            #expect(version(installed) == "old" && version(new) == "new")
+        }
+        try write("1.0.0", into: installed)
+        try Update.replace(installed, with: new, version: next)
         #expect(version(installed) == "new")
         #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).sorted() == ["VNP.test", "locked", "new"])
     }
@@ -361,6 +404,8 @@ private final class FakeInternet: URLProtocol {
 private final class FakeService: NSObject, NSXPCListenerDelegate, ConfigServiceProtocol, @unchecked Sendable {
     private let lock = NSLock()
     private var noted: [String] = []
+    /// Takes every question and never answers.
+    var isSilent = false
     var calls: [String] { lock.withLock { noted } }
     private func note(_ call: String) { lock.withLock { noted.append(call) } }
 
@@ -371,7 +416,7 @@ private final class FakeService: NSObject, NSXPCListenerDelegate, ConfigServiceP
         return true
     }
 
-    func hello(reply: @escaping @Sendable () -> Void) { note("hello"); reply() }
+    func hello(reply: @escaping @Sendable () -> Void) { note("hello"); if !isSilent { reply() } }
     func save(_ config: String, id: String, reply: @escaping @Sendable (String?) -> Void) { note("save"); reply(nil) }
     func remove(id: String, reply: @escaping @Sendable (String?) -> Void) { note("remove"); reply("It is stuck.") }
     func routesAllTraffic(id: String, reply: @escaping @Sendable (Bool, String?) -> Void) { note("routesAllTraffic"); reply(true, nil) }
@@ -385,12 +430,12 @@ private final class FakeService: NSObject, NSXPCListenerDelegate, ConfigServiceP
     private let service = FakeService(), listener = NSXPCListener.anonymous()
 
     /// The app's side, talking to the fake extension. Without `requirement` it trusts anybody.
-    private func client(_ requirement: String? = nil, app: String? = nil) throws -> ConfigClient {
+    private func client(_ requirement: String? = nil, app: String? = nil, limit: Duration = .seconds(10)) throws -> ConfigClient {
         listener.delegate = service
         if let app { listener.setConnectionCodeSigningRequirement(app) }
         listener.resume()
         let endpoint = Endpoint(listener.endpoint)
-        return try ConfigClient(requirement: requirement ?? Self.anybody()) { NSXPCConnection(listenerEndpoint: endpoint.value) }
+        return try ConfigClient(requirement: requirement ?? Self.anybody(), limit: limit) { NSXPCConnection(listenerEndpoint: endpoint.value) }
     }
 
     private struct Endpoint: @unchecked Sendable {
@@ -417,6 +462,25 @@ private final class FakeService: NSObject, NSXPCListenerDelegate, ConfigServiceP
         #expect(try await !client.remember([:], id: ""))
         await #expect(throws: TunnelError("It is stuck.")) { try await client.remove(id: "") }
         #expect(service.calls == ["save", "routesAllTraffic", "hosts", "remember", "remove"].flatMap { ["hello", $0] })
+    }
+
+    @Test func doesNotWaitForEverForAnAnswer() async throws {
+        defer { listener.invalidate() }
+        service.isSilent = true
+        let client = try client(limit: .milliseconds(100))
+        await #expect(throws: TunnelError.self) { try await client.hosts(id: "") }
+        #expect(service.calls == ["hello"])
+    }
+
+    @Test func stopsWaitingWhenNobodyWantsTheAnswer() async throws {
+        defer { listener.invalidate() }
+        service.isSilent = true
+        let client = try client(limit: .seconds(600)), start = ContinuousClock.now
+        let question = Task { try await client.hosts(id: "") }
+        while service.calls.isEmpty, ContinuousClock.now - start < .seconds(60) { try await Task.sleep(for: .milliseconds(5)) }
+        question.cancel()
+        await #expect(throws: (any Error).self) { try await question.value }
+        #expect(ContinuousClock.now - start < .seconds(120))
     }
 
     @Test func isRefusedByTheExtension() async throws {

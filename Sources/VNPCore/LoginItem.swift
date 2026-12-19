@@ -26,11 +26,13 @@ public struct LoginItem {
     public var isOn: Bool { service.isOn }
 
     /// Turns auto-launch on once, unless it was already turned off in VNP 0.4 or System Settings.
-    public func start() throws {
-        guard !defaults.bool(forKey: key) else { return }
+    /// False when only System Settings can turn it on.
+    public func start() throws -> Bool {
+        guard !defaults.bool(forKey: key) else { return true }
         let wasTurnedOff = defaults.object(forKey: "autoLaunch") as? Bool == false
-        if !wasTurnedOff, !service.isOn, !service.isBlocked { try service.register() }
+        let isDone = try wasTurnedOff || set(true)
         defaults.set(true, forKey: key)
+        return isDone
     }
 
     /// False when only System Settings can turn it on.
@@ -38,6 +40,8 @@ public struct LoginItem {
         if isOn, !service.isOn {
             if service.isBlocked { return false }
             try service.register()
+            // macOS may take note of it and still wait for the user.
+            return !service.isBlocked
         } else if !isOn, service.isOn {
             try service.unregister()
         }

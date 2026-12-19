@@ -153,6 +153,6 @@ func run(_ tool: String, _ arguments: String..., in folder: URL? = nil) throws {
     process.currentDirectoryURL = folder
     process.standardOutput = FileHandle.nullDevice
     try process.run()
-    process.waitUntilExit()
+    try end(of: process)
     #expect(process.terminationStatus == 0)
 }

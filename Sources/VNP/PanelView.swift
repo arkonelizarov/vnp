@@ -1,7 +1,7 @@
 import SwiftUI
 import VNPCore
 
-enum FooterItem { case launch, update, quit }
+enum FooterItem { case add, launch, update, quit }
 
 struct PanelView: View {
     @ObservedObject var model: AppModel
@@ -87,7 +87,7 @@ struct PanelView: View {
 
     /// Traffic while connected. The server's name is already in the list, or there is only one.
     private var traffic: String? {
-        guard let statistics = model.statistics, model.active != nil else { return nil }
+        guard let statistics = model.statistics, model.current?.status == .connected else { return nil }
         return "↓\u{2009}\(format(statistics.received))   ↑\u{2009}\(format(statistics.sent))"
     }
 
@@ -117,9 +117,9 @@ struct PanelView: View {
             .menuStyle(.borderlessButton)
             .menuIndicator(.hidden)
             .fixedSize()
-            .help("Add a server")
+            .onHover { hover(.add, $0) }
             Spacer()
-                .overlay(alignment: .trailing) { tip }
+                .overlay(alignment: hovered == .add ? .leading : .trailing) { tip }
             FooterButton(icon: model.autoLaunch ? .launchOn : .launchOff, isOn: model.autoLaunch, isHovered: hovered == .launch) { model.autoLaunch.toggle() }
                 .accessibilityLabel("Auto-launch")
                 .accessibilityValue(model.autoLaunch ? "On" : "Off")
@@ -127,7 +127,7 @@ struct PanelView: View {
             FooterButton(icon: model.autoUpdate ? .updateOn : .updateOff, isOn: model.autoUpdate, isHovered: hovered == .update) { model.autoUpdate.toggle() }
                 .accessibilityLabel("Auto-update")
                 .accessibilityValue(model.autoUpdate ? "On" : "Off")
-                .accessibilityHint("Version \(version)")
+                .accessibilityHint([model.updateNote, "Version \(version)"].compactMap { $0 }.joined(separator: ". "))
                 .onHover { hover(.update, $0) }
             FooterButton(icon: .quit, isHovered: hovered == .quit) { NSApp.terminate(nil) }
                 .keyboardShortcut("q")
@@ -157,6 +157,7 @@ struct PanelView: View {
 
     private var tipText: String? {
         switch hovered {
+        case .add: "Add a server"
         case .launch: "Auto-launch \(model.autoLaunch ? "on" : "off")"
         case .update where model.autoUpdate && model.updateNote != nil: model.updateNote
         case .update: "Auto-update \(model.autoUpdate ? "on" : "off"), \(version)"
@@ -205,7 +206,7 @@ private struct ServerRow: View {
 
     var body: some View {
         HStack(spacing: 8) {
-            Button { toggle() } label: {
+            Button { model.press(server) } label: {
                 VStack(alignment: .leading, spacing: 1) {
                     Text(server.name).lineLimit(1)
                     Group {
@@ -225,7 +226,7 @@ private struct ServerRow: View {
             // The switch does the same; one of them is enough for the keyboard and VoiceOver.
             .focusable(false)
             .accessibilityHidden(true)
-            Toggle(server.name, isOn: Binding(get: { server.isOn }, set: { _ in toggle() }))
+            Toggle(server.name, isOn: Binding(get: { server.isOn }, set: { _ in model.press(server) }))
                 .toggleStyle(.switch)
                 .controlSize(.small)
                 .tint(.green)
@@ -237,14 +238,9 @@ private struct ServerRow: View {
         .padding(.vertical, 5)
         .background(server.isOn ? Color.green.opacity(0.08) : .clear, in: RoundedRectangle(cornerRadius: 8))
         .contextMenu { Button("Delete…", role: .destructive) { model.remove(server) } }
-        .disabled(model.isBusy)
     }
 
     private var notice: String? { model.notice?.server == server.name ? model.notice?.text : nil }
-
-    private func toggle() {
-        if server.isOn { model.toggle() } else { model.connect(server.name) }
-    }
 }
 
 /// A text with a warning sign. The pointer shows the whole text when it does not fit.

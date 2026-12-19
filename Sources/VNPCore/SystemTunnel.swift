@@ -19,27 +19,34 @@ public final class SystemTunnel {
         try await NETunnelProviderManager.loadAllFromPreferences().map(SystemTunnel.init)
     }
 
-    public static func add(_ config: TunnelConfig, name: String, autoConnect: Bool,
-                           extensionID: String, client: ConfigClient) async throws -> SystemTunnel {
+    /// Returns false when the server was to be on but could not be found, such as without internet: it is then added
+    /// switched off. Switched on, macOS would block the lookup that could still find it.
+    public static func add(_ config: TunnelConfig, name: String, autoConnect: Bool, extensionID: String, client: some ConfigKeeping,
+                           manager: NETunnelProviderManager = NETunnelProviderManager()) async throws -> Bool {
         let id = UUID().uuidString
-        try await client.save(config, id: id)
+        do {
+            try await client.save(config, id: id)
+            return try await add(config, id: id, name: name, autoConnect: autoConnect, extensionID: extensionID, client: client, manager: manager)
+        } catch {
+            do { try await client.remove(id: id) } catch { Problem.note(error, while: "A config without a server was left behind.") }
+            throw error
+        }
+    }
+
+    private static func add(_ config: TunnelConfig, id: String, name: String, autoConnect: Bool, extensionID: String,
+                            client: some ConfigKeeping, manager: NETunnelProviderManager) async throws -> Bool {
         let settings = NETunnelProviderProtocol()
         settings.providerBundleIdentifier = extensionID
         settings.serverAddress = config.endpoint ?? name
-        settings.providerConfiguration = ["autoConnect": autoConnect, "id": id]
         settings.closeBypass(config.routesAllTraffic)
-        // It may connect as soon as it is saved. Without internet now, it is looked up when connecting.
-        if config.routesAllTraffic { _ = try? await client.lookUp(id: id) }
-        let manager = NETunnelProviderManager()
+        // It may connect as soon as it is saved, so the address must be known by then.
+        let isFound = config.routesAllTraffic ? try await client.lookUp(id: id) : true
+        settings.providerConfiguration = ["autoConnect": autoConnect && isFound, "id": id]
         manager.protocolConfiguration = settings
         manager.localizedDescription = name
         manager.isEnabled = true
-        let tunnel = SystemTunnel(manager)
-        do { try await tunnel.save(onDemand: autoConnect) } catch {
-            try? await client.remove(id: id)
-            throw error
-        }
-        return tunnel
+        try await SystemTunnel(manager).save(onDemand: autoConnect && isFound)
+        return isFound || !autoConnect
     }
 
     /// Protects a server that carries all traffic, and looks it up while that is still possible:
@@ -82,7 +89,7 @@ public final class SystemTunnel {
 
     /// Why the last connection ended, if macOS knows.
     public func lastError() async -> String? {
-        do { try await manager.connection.fetchLastDisconnectError() } catch { return error.localizedDescription }
+        do { try await manager.connection.fetchLastDisconnectError() } catch { return Problem.disconnect(error) }
         return nil
     }
 

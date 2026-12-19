@@ -47,6 +47,15 @@ iconutil -c icns build/VNP.iconset -o build/VNP.icns
 xcodegen generate --quiet
 
 if [[ ${1:-} == --release ]]; then
+	# Without these a public build could never update itself.
+	settings=$(xcodebuild -showBuildSettings -project VNP.xcodeproj -target VNP -configuration Release "${@:2}")
+	for name in DEVELOPMENT_TEAM VNP_UPDATE_REPOSITORY; do
+		value=$(sed -n "s/^ *$name = //p" <<<"$settings" | head -1)
+		if [[ -z $value ]]; then
+			echo "Set $name in Config/Local.xcconfig first." >&2
+			exit 1
+		fi
+	done
 	archive=build/release.noindex/VNP.xcarchive
 	rm -rf build/release.noindex build/VNP.zip
 	mkdir -p build/release.noindex

@@ -22,7 +22,7 @@ Leave `VNP_UPDATE_REPOSITORY` out to build without updates.
 | --- | --- |
 | `scripts/build.sh --install` | Builds VNP and copies it to Applications. Xcode registers your Mac with your developer account. |
 | `scripts/build.sh --test` | Runs the tests. With `TEST_RUNNER_VNP_ROUNDS=100` before it, those with random data run 100 times longer. `TEST_RUNNER_VNP_SEED=…` repeats a run that failed. |
-| `scripts/build.sh --release` | Makes `build/VNP.zip`, signed and notarized, for any Mac. |
+| `scripts/build.sh --release` | Makes `build/VNP.zip`, signed and notarized, for any Mac. Stops if `Config/Local.xcconfig` has no team or update repository. |
 
 ## Architecture
 
@@ -60,13 +60,15 @@ While its window is open, it also asks the running tunnel, through macOS, for th
 | Last known addresses, `<UUID>.addresses` in JSON | The same folder | The extension |
 | VPN profiles: name, server address, UUID, whether it is on | macOS | The app, macOS |
 | The chosen server, Auto-update, whether Auto-launch was set | The app's settings (`UserDefaults`) | The app |
+| What went wrong. Names of servers and files are marked private | The system log | Administrators of the Mac |
+| A download while it is checked, `VNP-update-<UUID>` | The person's temporary folder, removed after every check | The app |
 
 A file is written aside and then put in place, so a failure leaves the old one. The configs are not copied to another Mac: add them there again.
 
 **Network.** The app asks `github.com` for the latest release, downloads it from GitHub (which hands it out at `release-assets.githubusercontent.com`), and looks up server names before connecting. The
 extension looks them up too and talks to the VPN server. Nothing else.
 
-**From start to end.** The app opens, turns Auto-launch on the first time, installs its extension and loads the profiles. If a server should be on
+**From start to end.** The app opens, ends copies of itself that were opened before from another place, turns Auto-launch on the first time, installs its extension and loads the profiles. If a server should be on
 and is not, it connects. Turning a server on checks its protection, looks it up, turns the others off and lets macOS start the tunnel.
 The extension reads the config by its UUID and hands it to WireGuard. Quitting the app changes nothing about the VPN.
 
@@ -98,19 +100,21 @@ VNP uses the VPN support built into macOS (Network Extension) and WireGuard's ow
   too, so VNP looks the server up before connecting and remembers its last address. If the address changes while the server is
   on, turning it off and on finds the new one.
 - `PreUp`, `PostUp`, `PreDown` and `PostDown` scripts are never run.
+- A switch shows what the person wants, not how far the connection is, so a server that cannot connect can be turned off at any time.
+- The first server turns on by itself. If it cannot be found, such as without internet, it is added switched off.
 - A config opened with VNP from Finder is added only after a question. One chosen in VNP itself is added at once.
 - AmneziaWG configs are not supported.
 
 ## Updates
 
 A minute after it opens, then every hour, and whenever auto-update is turned on, VNP asks GitHub for the latest release of
-`VNP_UPDATE_REPOSITORY`. If it is newer, VNP downloads `VNP.zip`, unpacks it within limits of size and time and checks that the app is signed by the same team's
+`VNP_UPDATE_REPOSITORY`. If it is newer, VNP downloads `VNP.zip`, unpacks it within limits of size and time and checks that it holds nothing but the app, and that the app is signed by the same team's
 Developer ID, notarized by Apple and has the promised version. Anything else is ignored. VNP then waits until nothing is
-connecting and its window is closed or has not been touched for five minutes, checks the download again, swaps itself in
+connecting and its window is closed or has not been touched for five minutes, checks the download again, looks that no newer copy was installed meanwhile, swaps itself in
 place, reopens without a window and makes sure that the new copy runs. To ship an update, publish a release with a tag such as `v0.5.0` and attach the
 `VNP.zip` from `scripts/build.sh --release`.
 
 ## Third-party work
 
-- `Vendor/WireGuard`: [wireguard-apple](https://github.com/WireGuard/wireguard-apple), MIT
+- `Vendor/WireGuard`: [wireguard-apple](https://github.com/WireGuard/wireguard-apple), MIT, with [wireguard-go](https://git.zx2c4.com/wireguard-go/), MIT, and Go's own libraries, BSD. Licenses in `Sources/VNP/WireGuard-LICENSE.txt`
 - `Sources/VNP/FooterIcons.swift`: icons from [Lucide](https://lucide.dev), ISC, license in `Sources/VNP/Lucide-LICENSE.txt`

@@ -74,7 +74,7 @@ The rules VNP is built and reviewed by. Short version: [SECURITY-STANDARD-SUMMAR
 ## 7. What this does not protect from
 
 - 7.1. The owner of the VPN server sees the traffic that leaves the tunnel.
-- 7.2. macOS lets a little traffic through in the seconds of a reconnect or an update.
+- 7.2. macOS lets a little traffic through in the seconds of a reconnect, an update or switching servers.
 - 7.3. If the config sets no DNS, the router may see the names of sites.
 - 7.4. The home network can be reached around the VPN.
 - 7.5. If a profile is deleted in System Settings and not in VNP, the extension still has its key. VNP does not erase it by itself: macOS sometimes answers with an empty list, and then all keys would be lost.
