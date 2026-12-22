@@ -47,7 +47,7 @@ VNP reconnects by itself. If your server carries all your internet traffic, macO
 Nothing. There is no trial, no subscription and no account.
 
 **What does it send?**
-Your VPN traffic goes to your server. VNP also asks GitHub for new versions, unless you turn auto-update off. It has no ads and no tracking.
+Your VPN traffic goes to your server. VNP also asks GitHub for new versions, unless you turn auto-update off. It has no ads and no tracking. Every release passes its tests and a separate security review before it reaches you.
 
 ---
 
