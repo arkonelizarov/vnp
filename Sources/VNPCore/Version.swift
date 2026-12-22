@@ -24,19 +24,35 @@ public struct Version: Comparable, CustomStringConvertible, Sendable {
 public struct AppInfo {
     public let identifier: String
     public let version: Version
+    /// Counts every release: each one adds 1 (`CFBundleVersion`).
+    public let build: Int
 
     public init?(app: URL) {
         guard let data = try? Data(contentsOf: app.appending(path: "Contents/Info.plist")),
               let info = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
               let identifier = info["CFBundleIdentifier"] as? String,
-              let version = Version(info["CFBundleShortVersionString"] as? String ?? "") else { return nil }
+              let version = Version(info["CFBundleShortVersionString"] as? String ?? ""),
+              let build = Self.build(info["CFBundleVersion"] as? String ?? "") else { return nil }
         self.identifier = identifier
         self.version = version
+        self.build = build
     }
 
-    /// Whether the app at `app` is the promised one: a good signature alone could also belong to an old release.
-    public static func isExpected(_ app: URL, identifier: String, version: Version) -> Bool {
+    /// As people see it, the way Apple writes it: "1.0.2 (12)".
+    public var label: String { Self.label(version: version.description, build: build) }
+
+    public static func label(version: String, build: Int) -> String { "\(version) (\(build))" }
+
+    /// A build number is a whole number above 0, written plainly: "012" or "1.2" is none.
+    public static func build(_ text: String) -> Int? {
+        guard let number = Int(text), number > 0, String(number) == text else { return nil }
+        return number
+    }
+
+    /// Whether the app at `app` is the promised one and newer than `build`: a good signature alone could
+    /// also belong to an old release, and an old build must not pass for a new one.
+    public static func isExpected(_ app: URL, identifier: String, version: Version, after build: Int) -> Bool {
         guard let info = AppInfo(app: app) else { return false }
-        return info.identifier == identifier && info.version == version
+        return info.identifier == identifier && info.version == version && info.build > build
     }
 }

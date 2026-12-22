@@ -838,7 +838,7 @@ private final class FakeDefaults: UserDefaults, @unchecked Sendable {
         #expect(AppInfo(app: app) == nil)
         try FileManager.default.createDirectory(at: app.appending(path: "Contents"), withIntermediateDirectories: true)
         for version in ["0.5.0", "0.4.0"] {
-            let info = ["CFBundleIdentifier": "com.example.vnp", "CFBundleShortVersionString": version]
+            let info = ["CFBundleIdentifier": "com.example.vnp", "CFBundleShortVersionString": version, "CFBundleVersion": "31"]
             try PropertyListSerialization.data(fromPropertyList: info, format: .xml, options: 0)
                 .write(to: app.appending(path: "Contents/Info.plist"))
             #expect(AppInfo(app: app)?.version == Version(version))

@@ -39,14 +39,17 @@ public enum Update {
     }
 
     /// What is installed now. The copy that runs may be older: someone may have put a newer one in its place.
-    public static func version(of installed: URL) throws -> Version {
-        guard let version = AppInfo(app: installed)?.version else { throw TunnelError("VNP is no longer where it was opened.") }
-        return version
+    public static func info(of installed: URL) throws -> AppInfo {
+        guard let info = AppInfo(app: installed) else { throw TunnelError("VNP is no longer where it was opened.") }
+        return info
     }
 
-    /// Swaps the app in one step, if `version` is still newer than what is there. If that fails, the installed copy stays as it was.
-    public static func replace(_ installed: URL, with app: URL, version: Version) throws {
-        guard try Self.version(of: installed) < version else { throw TunnelError("A newer version is already installed.") }
+    /// Swaps the app in one step, if `app` is still newer than what is there in both version and build.
+    /// If that fails, the installed copy stays as it was.
+    public static func replace(_ installed: URL, with app: URL) throws {
+        let now = try info(of: installed)
+        guard let new = AppInfo(app: app) else { throw TunnelError("The download is not the expected version.") }
+        guard now.version < new.version, now.build < new.build else { throw TunnelError("A newer version is already installed.") }
         _ = try FileManager.default.replaceItemAt(installed, withItemAt: app)
     }
 }

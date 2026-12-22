@@ -3,7 +3,8 @@ import Security
 import VNPCore
 
 /// Installs new releases from GitHub by itself. A download is used only if it is signed with the
-/// same team's Developer ID, notarized by Apple and newer than this copy; otherwise it is ignored.
+/// same team's Developer ID, notarized by Apple and newer than this copy in both version and build
+/// number; otherwise it is ignored.
 @MainActor
 final class Updater {
     /// Tells the new copy that no person opened it, so its window stays closed.
@@ -55,25 +56,27 @@ final class Updater {
         defer { Unpack.remove(folder) }
         do {
             let release = try await Release.latest(of: repository, in: session)
-            let current = try Update.version(of: installed)
-            if current < release.version {
+            let current = try Update.info(of: installed)
+            if current.version < release.version {
                 // Also when macOS runs a fresh download from a read-only place.
                 guard FileManager.default.isWritableFile(atPath: installed.deletingLastPathComponent().path) else {
                     onNote("Move VNP to Applications to update")
                     return
                 }
-                onNote("Updating to \(release.version)…")
+                // The build number is known only from the download itself.
+                onNote("Updating…")
                 let app = try await download(release, to: folder)
-                try await verify(app, version: release.version)
+                try await verify(app, version: release.version, after: current.build)
+                if let new = AppInfo(app: app) { onNote("Updating to \(new.label)…") }
                 try await Update.whenUnused(isEnabled: isEnabled, mayRestart: mayRestart) {
-                    try await self.verify(app, version: release.version)
+                    try await self.verify(app, version: release.version, after: current.build)
                 } install: {
-                    try self.install(app, version: release.version, downloadedTo: folder)
+                    try self.install(app, downloadedTo: folder)
                 }
                 onNote(nil)
                 return
             }
-            onNote("Up to date · \(current)")
+            onNote("Up to date · \(current.label)")
         } catch {
             // Tried again at the next check; nothing the user must do.
             NSLog("VNP update failed: %@", error.localizedDescription)
@@ -98,9 +101,9 @@ final class Updater {
         return try Update.app(named: "VNP.app", in: unpacked)
     }
 
-    /// Same identifier, same team, Developer ID, notarized, every nested part intact, and the version
-    /// the release promised.
-    nonisolated private func verify(_ app: URL, version: Version) async throws {
+    /// Same identifier, same team, Developer ID, notarized, every nested part intact, the version
+    /// the release promised and a build number above `build`.
+    nonisolated private func verify(_ app: URL, version: Version, after build: Int) async throws {
         var code: SecStaticCode?
         var requirement: SecRequirement?
         let text = Signature.requirement(identifier: bundleID, team: team)
@@ -112,15 +115,15 @@ final class Updater {
         guard SecStaticCodeCheckValidity(code, flags, requirement) == errSecSuccess else {
             throw TunnelError("The download is not signed by VNP's developer.")
         }
-        guard AppInfo.isExpected(app, identifier: bundleID, version: version) else {
+        guard AppInfo.isExpected(app, identifier: bundleID, version: version, after: build) else {
             throw TunnelError("The download is not the expected version.")
         }
     }
 
     /// Swaps the app in place and opens the new copy quietly, once this one is gone. The new copy
     /// then updates the network extension.
-    private func install(_ app: URL, version: Version, downloadedTo folder: URL) throws {
-        try Update.replace(installed, with: app, version: version)
+    private func install(_ app: URL, downloadedTo folder: URL) throws {
+        try Update.replace(installed, with: app)
         let reopen = Process()
         reopen.executableURL = URL(filePath: "/bin/sh")
         reopen.arguments = ["-c", Reopen.script(), installed.path, String(ProcessInfo.processInfo.processIdentifier), Self.quietly]

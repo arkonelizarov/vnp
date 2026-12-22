@@ -88,7 +88,7 @@ The extension reads the config by its UUID and hands it to WireGuard. Quitting t
 - The extension keeps the configs, not the keychain: it runs as root and cannot read the person's keychain.
 - WireGuard's own engine in Go and not a new one: it is proven, and cryptography is not ours to write.
 - macOS routes, blocks and reconnects (`includeAllNetworks`, on-demand rules), not VNP: this also holds while VNP is closed or has crashed.
-- The name of the XPC service has the build number in it: during an update the old extension may still hold the old name.
+- The name of the XPC service has the version and build number in it: during an update the old extension may still hold the old name. Up to 1.0.0 it had only the build number, so the version keeps the names apart now that build numbers 21 to 31 come round again.
 
 ## How it works
 
@@ -112,10 +112,16 @@ VNP uses the VPN support built into macOS (Network Extension) and WireGuard's ow
 
 A minute after it opens, then every hour, and whenever auto-update is turned on, VNP asks GitHub for the latest release of
 `VNP_UPDATE_REPOSITORY`. If it is newer, VNP downloads `VNP.zip`, unpacks it within limits of size and time and checks that it holds nothing but the app, and that the app is signed by the same team's
-Developer ID, notarized by Apple and has the promised version. Anything else is ignored. VNP then waits until nothing is
+Developer ID, notarized by Apple, has the promised version and a higher build number than the installed copy. Anything else is ignored. VNP then waits until nothing is
 connecting and its window is closed or has not been touched for five minutes, checks the download again, looks that no newer copy was installed meanwhile, swaps itself in
-place, reopens without a window and makes sure that the new copy runs. To ship an update, publish a release with a tag such as `v1.0.0` and attach
-`VNP.zip` and `VNP.dmg` from `scripts/build.sh --release`.
+place, reopens without a window and makes sure that the new copy runs.
+
+## Releases
+
+1. The version is written the way Apple writes it, `1.0.2 (12)`: the version (`MARKETING_VERSION`) and, in brackets, the build number (`CURRENT_PROJECT_VERSION`). VNP shows it like that, and the release on GitHub is called `VNP 1.0.2 (12)`.
+2. The build number is the release's place among all VNP releases on GitHub, this one included: every release adds exactly 1, and the number is never reset, skipped or used twice. Releases up to 1.0.0 used other numbers inside the app; their titles on GitHub carry their place, 1 to 18, and the release after 1.0.0 is build 19. That is safe: those versions compare only the version, not the build number.
+3. The version follows its meaning: the third number for fixes, the second for new features. A published release never changes; a fix comes out as a new version with a new build number.
+4. The tag and the files have no brackets: tag `v1.0.2`, files `VNP.zip` and `VNP.dmg` from `scripts/build.sh --release`.
 
 ## Third-party work
 
