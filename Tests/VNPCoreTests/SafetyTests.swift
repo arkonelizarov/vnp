@@ -14,8 +14,8 @@ import Testing
         return app
     }
 
-    private func write(_ version: String, identifier: String = "com.example.vnp", into app: URL) throws {
-        let info = ["CFBundleIdentifier": identifier, "CFBundleShortVersionString": version]
+    private func write(_ version: String, build: String = "31", identifier: String = "com.example.vnp", into app: URL) throws {
+        let info = ["CFBundleIdentifier": identifier, "CFBundleShortVersionString": version, "CFBundleVersion": build]
         try FileManager.default.createDirectory(at: app.appending(path: "Contents"), withIntermediateDirectories: true)
         try PropertyListSerialization.data(fromPropertyList: info, format: .xml, options: 0).write(to: app.appending(path: "Contents/Info.plist"))
     }
@@ -23,12 +23,33 @@ import Testing
     @Test func takesOnlyTheAppThatWasPromised() throws {
         defer { try? FileManager.default.removeItem(at: folder) }
         let app = try make("VNP.test", holding: "new"), promised = try #require(Version("1.2.3"))
-        #expect(!AppInfo.isExpected(app, identifier: "com.example.vnp", version: promised))
+        #expect(!AppInfo.isExpected(app, identifier: "com.example.vnp", version: promised, after: 30))
         try write("1.2.3", into: app)
-        #expect(AppInfo.isExpected(app, identifier: "com.example.vnp", version: promised))
-        #expect(!AppInfo.isExpected(app, identifier: "com.example.other", version: promised))
+        #expect(AppInfo.isExpected(app, identifier: "com.example.vnp", version: promised, after: 30))
+        #expect(!AppInfo.isExpected(app, identifier: "com.example.other", version: promised, after: 30))
         try write("1.2.2", into: app)
-        #expect(!AppInfo.isExpected(app, identifier: "com.example.vnp", version: promised))
+        #expect(!AppInfo.isExpected(app, identifier: "com.example.vnp", version: promised, after: 30))
+        // The promised version with an old build number is an old build passed off as new.
+        for old in ["31", "30", "1"] {
+            try write("1.2.3", build: old, into: app)
+            #expect(!AppInfo.isExpected(app, identifier: "com.example.vnp", version: promised, after: 31), "\(old)")
+        }
+        // Without a plain build number it is not known to be newer.
+        for odd in ["", "0", "-32", "032", "32.1", "32 ", "abc"] {
+            try write("1.2.3", build: odd, into: app)
+            #expect(!AppInfo.isExpected(app, identifier: "com.example.vnp", version: promised, after: 31), "\(odd)")
+        }
+        try write("1.2.3", build: "32", into: app)
+        #expect(AppInfo.isExpected(app, identifier: "com.example.vnp", version: promised, after: 31))
+    }
+
+    @Test func writesTheVersionLikeApple() throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let app = try make("VNP.test", holding: "new")
+        try write("1.0.2", build: "12", into: app)
+        #expect(AppInfo(app: app)?.label == "1.0.2 (12)" && AppInfo(app: app)?.build == 12)
+        #expect(AppInfo.label(version: "1.0.0", build: 31) == "1.0.0 (31)")
+        #expect(AppInfo.build("31") == 31 && AppInfo.build("0") == nil && AppInfo.build("+31") == nil && AppInfo.build("99999999999999999999") == nil)
     }
 
     @Test func takesNothingThatComesWithSomethingElse() throws {
@@ -88,26 +109,32 @@ import Testing
             try? FileManager.default.removeItem(at: folder)
         }
         let installed = try make("VNP.test", holding: "old"), new = try make("new/VNP.test", holding: "new")
-        let next = try #require(Version("1.0.1"))
+        try write("1.0.1", build: "32", into: new)
         // Without a version of its own it is not known to be older.
-        #expect(throws: TunnelError.self) { try Update.replace(installed, with: new, version: next) }
+        #expect(throws: TunnelError.self) { try Update.replace(installed, with: new) }
         try write("1.0.0", into: installed)
-        #expect(throws: (any Error).self) { try Update.replace(installed, with: folder.appending(path: "missing.test"), version: next) }
+        #expect(throws: (any Error).self) { try Update.replace(installed, with: folder.appending(path: "missing.test")) }
         #expect(version(installed) == "old")
         // A folder where nothing can be changed.
         let locked = try make("locked/VNP.test", holding: "old")
         try write("1.0.0", into: locked)
         try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: folder.appending(path: "locked").path)
-        #expect(throws: (any Error).self) { try Update.replace(locked, with: new, version: next) }
+        #expect(throws: (any Error).self) { try Update.replace(locked, with: new) }
         #expect(version(locked) == "old" && version(new) == "new")
         // Someone has put this or a newer version there by hand, while the old one was still running.
         for already in ["1.0.1", "1.1.0"] {
             try write(already, into: installed)
-            #expect(throws: TunnelError.self) { try Update.replace(installed, with: new, version: next) }
+            #expect(throws: TunnelError.self) { try Update.replace(installed, with: new) }
+            #expect(version(installed) == "old" && version(new) == "new")
+        }
+        // An older version with this or a higher build number: one of the two did not grow.
+        for already in ["32", "40"] {
+            try write("1.0.0", build: already, into: installed)
+            #expect(throws: TunnelError.self) { try Update.replace(installed, with: new) }
             #expect(version(installed) == "old" && version(new) == "new")
         }
         try write("1.0.0", into: installed)
-        try Update.replace(installed, with: new, version: next)
+        try Update.replace(installed, with: new)
         #expect(version(installed) == "new")
         #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).sorted() == ["VNP.test", "locked", "new"])
     }
