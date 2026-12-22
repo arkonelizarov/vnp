@@ -44,7 +44,7 @@ The short version. All the rules: [SECURITY-STANDARD.md](SECURITY-STANDARD.md).
 
 - 6.1. The owner of the VPN server sees where you connect.
 - 6.2. If the config sets no DNS, your router may see the names of sites.
-- 6.3. In the seconds of a reconnect or an update, macOS may let a little data through.
+- 6.3. In the seconds of a reconnect, an update or switching servers, macOS may let a little data through.
 - 6.4. A printer and other devices on your home network can be reached around the VPN. This is on purpose.
 - 6.5. Delete servers in VNP. If you delete the profile in System Settings, the key stays on the Mac.
 - 6.6. macOS itself keeps a few things outside the VPN: joining a network, Apple push notifications, and connections to your devices nearby, such as an iPhone.

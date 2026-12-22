@@ -79,23 +79,33 @@ public struct ConfigStore: Sendable {
 }
 
 public protocol ConfigKeeping: Sendable {
+    func save(_ config: TunnelConfig, id: String) async throws
     func remove(id: String) async throws
     func routesAllTraffic(id: String) async throws -> Bool
     func hosts(id: String) async throws -> [String]
     func remember(_ addresses: [String: String], id: String) async throws -> Bool
+    /// Looks names up, for no longer than asked.
+    func find(_ hosts: [String], within seconds: Double) async -> [String: String]
+}
+
+extension ConfigKeeping {
+    public func find(_ hosts: [String], within seconds: Double) async -> [String: String] { await ServerLookup.find(hosts, within: seconds) }
 }
 
 /// The app's side of the connection to the system extension.
 public struct ConfigClient: ConfigKeeping {
     private let connect: @Sendable () -> NSXPCConnection
     private let requirement: String
+    /// How long one answer may take. The extension answers at once; it may only have to be started first.
+    private let limit: Duration
 
     public init(service: String, extensionID: String, team: String) {
         self.init(requirement: Self.requirement(identifier: extensionID, team: team)) { NSXPCConnection(machServiceName: service) }
     }
 
-    init(requirement: String, connect: @escaping @Sendable () -> NSXPCConnection) {
+    init(requirement: String, limit: Duration = .seconds(10), connect: @escaping @Sendable () -> NSXPCConnection) {
         self.requirement = requirement
+        self.limit = limit
         self.connect = connect
     }
 
@@ -144,15 +154,30 @@ public struct ConfigClient: ConfigKeeping {
     private func ask<Answer: Sendable>(
         _ connection: NSXPCConnection, _ body: (ConfigServiceProtocol, @escaping @Sendable (Answer, String?) -> Void) -> Void
     ) async throws -> Answer {
-        // XPC calls exactly one of the two handlers.
-        try await withCheckedThrowingContinuation { continuation in
-            let proxy = connection.remoteObjectProxyWithErrorHandler { _ in
-                continuation.resume(throwing: TunnelError("VNP's network extension is not running. Allow it in System Settings, then try again."))
-            }
-            guard let service = proxy as? ConfigServiceProtocol else { return continuation.resume(throwing: TunnelError("Internal error.")) }
-            body(service) { answer, failure in
-                if let failure { continuation.resume(throwing: TunnelError(failure)) } else { continuation.resume(returning: answer) }
-            }
+        // Closing the connection makes XPC call the error handler, so the wait ends when the time is up or the user wants something else.
+        let line = Line(connection: connection)
+        let timer = Task { [limit] in
+            try await Task.sleep(for: limit)
+            line.close()
         }
+        defer { timer.cancel() }
+        return try await withTaskCancellationHandler {
+            // XPC calls exactly one of the two handlers.
+            try await withCheckedThrowingContinuation { continuation in
+                let proxy = connection.remoteObjectProxyWithErrorHandler { _ in
+                    continuation.resume(throwing: TunnelError("VNP's extension did not answer. Try again."))
+                }
+                guard let service = proxy as? ConfigServiceProtocol else { return continuation.resume(throwing: TunnelError("Internal error.")) }
+                body(service) { answer, failure in
+                    if let failure { continuation.resume(throwing: TunnelError(failure)) } else { continuation.resume(returning: answer) }
+                }
+            }
+        } onCancel: { line.close() }
+    }
+
+    /// Safe to share between threads: XPC lets any of them close a connection, and nothing else is done here.
+    private struct Line: @unchecked Sendable {
+        let connection: NSXPCConnection
+        func close() { connection.invalidate() }
     }
 }

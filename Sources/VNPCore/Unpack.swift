@@ -19,24 +19,25 @@ public enum Unpack {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let unzip = Process()
         unzip.executableURL = URL(filePath: "/usr/bin/ditto")
-        unzip.arguments = ["-x", "-k", file.path, folder.path]
+        // Without these, data hidden beside a file would not count towards the size, and rules of the archive could forbid the removal.
+        unzip.arguments = ["-x", "-k", "--norsrc", "--noextattr", "--noacl", file.path, folder.path]
         try unzip.run()
         defer {
-            // Nothing should be written any more once the caller removes the folder. So this waits for the end, but at most five seconds.
+            // Nothing should be written any more once the caller removes the folder. This waits for the end, but at most five seconds.
             if unzip.isRunning {
                 kill(unzip.processIdentifier, SIGKILL)
-                // Not `waitUntilExit`: after an `await` this may be another thread, and there it can wait for ever.
+                // Not `waitUntilExit`: here it sometimes never returned, although the process had ended.
                 for _ in 0..<500 where unzip.isRunning { usleep(10_000) }
             }
         }
         let end = ContinuousClock.now + timeout
         while unzip.isRunning {
-            guard size(of: folder) <= maxSize else { throw Failure.tooLarge }
+            guard try size(of: folder) <= maxSize else { throw Failure.tooLarge }
             guard .now < end else { throw Failure.tooSlow }
             try await Task.sleep(for: .milliseconds(50))
         }
         guard unzip.terminationStatus == 0 else { throw Failure.damaged }
-        guard size(of: folder) <= maxSize else { throw Failure.tooLarge }
+        guard try size(of: folder) <= maxSize else { throw Failure.tooLarge }
     }
 
     /// The app right inside the folder. A link with its name does not count: it could lead anywhere.
@@ -46,9 +47,44 @@ public enum Unpack {
         return type == .typeDirectory ? app : nil
     }
 
-    private static func size(of folder: URL) -> Int {
-        let files = FileManager.default.enumerator(at: folder, includingPropertiesForKeys: [.fileSizeKey])
-        // A file that is still being written may be gone a moment later; the next look counts it.
-        return files?.reduce(0) { $0 + ((try? ($1 as? URL)?.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0) } ?? 0
+    /// Removes what was unpacked, also folders that the archive made unreadable.
+    public static func remove(_ folder: URL) {
+        unlock(folder)
+        try? FileManager.default.removeItem(at: folder)
+    }
+
+    private static func unlock(_ folder: URL) {
+        // A folder is named before it is opened, so it can still be unlocked. Links are not followed.
+        _ = walk(folder) { if Int32($0.fts_info) == FTS_D { chmod($0.fts_path, 0o700) } }
+    }
+
+    /// A folder that cannot be looked into could hold anything, so it counts as damaged.
+    private static func size(of folder: URL) throws -> Int {
+        var size = 0, isHidden = false
+        let isComplete = walk(folder) { entry in
+            switch Int32(entry.fts_info) {
+            // Something that was just renamed or removed is no reason: the next look counts it.
+            case FTS_DNR, FTS_ERR, FTS_NS: if entry.fts_errno != ENOENT { isHidden = true }
+            case FTS_D, FTS_DP: break
+            default: size += Int(entry.fts_statp.pointee.st_size)
+            }
+        }
+        guard isComplete, !isHidden else { throw Failure.damaged }
+        return size
+    }
+
+    /// Everything inside, and whether the end was reached. Not `FileManager`: it does not tell about files named “._something”.
+    private static func walk(_ folder: URL, _ visit: (FTSENT) -> Void) -> Bool {
+        let path = strdup(folder.path)
+        defer { free(path) }
+        var paths = [path, nil]
+        guard path != nil, let tree = fts_open(&paths, FTS_PHYSICAL | FTS_NOCHDIR, nil) else { return false }
+        defer { fts_close(tree) }
+        errno = 0
+        while let entry = fts_read(tree) {
+            visit(entry.pointee)
+            errno = 0
+        }
+        return errno == 0
     }
 }

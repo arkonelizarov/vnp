@@ -1,7 +1,7 @@
 #!/bin/bash
 # Builds VNP with Xcode. Needs Go, XcodeGen and Config/Local.xcconfig with your developer team.
 # Usage: build.sh [--install] [--unsigned] | build.sh --test | build.sh --release [BUILD_SETTING=VALUE ...]
-# --release signs with Developer ID, has Apple notarize the app and writes build/VNP.zip for any Mac.
+# --release signs with Developer ID, has Apple notarize the app and writes build/VNP.dmg to download and build/VNP.zip for updates.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 root=$PWD
@@ -9,6 +9,12 @@ mkdir -p build/engine build/VNP.iconset build/tools
 
 if [[ ${1:-} == --release && -n $(git status --porcelain) ]]; then
 	echo "Commit your changes first: a release is built from a commit." >&2
+	exit 1
+fi
+
+# The disk image is made last, and its name must be free.
+if [[ ${1:-} == --release && -e /Volumes/VNP ]]; then
+	echo "Eject the disk VNP first." >&2
 	exit 1
 fi
 
@@ -47,8 +53,17 @@ iconutil -c icns build/VNP.iconset -o build/VNP.icns
 xcodegen generate --quiet
 
 if [[ ${1:-} == --release ]]; then
+	# Without these a public build could never update itself.
+	settings=$(xcodebuild -showBuildSettings -project VNP.xcodeproj -target VNP -configuration Release "${@:2}")
+	for name in DEVELOPMENT_TEAM VNP_UPDATE_REPOSITORY; do
+		value=$(sed -n "s/^ *$name = //p" <<<"$settings" | head -1)
+		if [[ -z $value ]]; then
+			echo "Set $name in Config/Local.xcconfig first." >&2
+			exit 1
+		fi
+	done
 	archive=build/release.noindex/VNP.xcarchive
-	rm -rf build/release.noindex build/VNP.zip
+	rm -rf build/release.noindex build/VNP.zip build/VNP.dmg
 	mkdir -p build/release.noindex
 	xcodebuild archive -quiet -project VNP.xcodeproj -scheme VNP -configuration Release \
 		-destination "generic/platform=macOS" -derivedDataPath build/xcode.noindex -archivePath "$archive" \
@@ -58,11 +73,28 @@ if [[ ${1:-} == --release ]]; then
 	echo "Uploaded. Waiting for Apple's check…"
 	for _ in $(seq 1 60); do
 		if xcodebuild -exportNotarizedApp -archivePath "$archive" -exportPath build/release.noindex/app >/dev/null 2>&1; then
+			# Without its symbols a crash report of this build cannot be read. They lie outside build/, which may be deleted at any time.
+			app=build/release.noindex/app/VNP.app
+			uuids() { xcrun dwarfdump --uuid "$@" | awk '{ print $2 }'; }
+			for program in "$app"/Contents/MacOS/* "$app"/Contents/Library/SystemExtensions/*/Contents/MacOS/*; do
+				id=$(uuids "$program")
+				if [[ -z $id || $(uuids "$archive"/dSYMs/*.dSYM) != *"$id"* ]]; then
+					echo "The debug symbols do not belong to $program." >&2
+					exit 1
+				fi
+			done
+			info=$app/Contents/Info.plist
+			symbols=symbols/$(plutil -extract CFBundleShortVersionString raw "$info")-$(plutil -extract CFBundleVersion raw "$info")-$(git rev-parse --short HEAD)
+			mkdir -p "$symbols"
+			ditto "$archive/dSYMs" "$symbols"
 			# Without --norsrc the archive would hold "._" files, and the signature would break after a plain unzip.
 			ditto -c -k --norsrc --keepParent build/release.noindex/app/VNP.app build/VNP.zip
 			unzip -q build/VNP.zip -d build/release.noindex/unzipped
 			codesign --verify --deep --strict build/release.noindex/unzipped/VNP.app
-			echo "Ready: build/VNP.zip"
+			scripts/dmg/dmg.sh build/release.noindex/app/VNP.app build/VNP.dmg
+			echo "Ready: build/VNP.zip and build/VNP.dmg. The app in both is signed and notarized; the image itself is not signed,"
+			echo "because that needs a Developer ID certificate on this Mac."
+			echo "Debug symbols: $symbols. Keep them."
 			finished=1
 			exit 0
 		fi

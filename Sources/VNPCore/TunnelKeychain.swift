@@ -23,6 +23,6 @@ enum TunnelKeychain {
 
     private static func check(_ status: OSStatus) throws {
         guard status != errSecSuccess else { return }
-        throw TunnelError(SecCopyErrorMessageString(status, nil) as String? ?? "Keychain error \(status).")
+        throw NSError(domain: NSOSStatusErrorDomain, code: Int(status))
     }
 }

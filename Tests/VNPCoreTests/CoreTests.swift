@@ -1,4 +1,5 @@
 import Foundation
+import os
 @preconcurrency import NetworkExtension
 import Testing
 @testable import VNPCore
@@ -315,14 +316,23 @@ func conf(interface: String = "", peer: String = "", endpoint: String = "vpn.exa
 private final class FakeManager: NETunnelProviderManager, @unchecked Sendable {
     nonisolated(unsafe) var isRemoved = false
     nonisolated(unsafe) var saves = 0
+    nonisolated(unsafe) var refusal: (any Error)?
+    nonisolated(unsafe) var onSave: () -> Void = {}
+    /// It is saved but cannot be read back.
+    nonisolated(unsafe) var isUnreadable = false
+    nonisolated(unsafe) var cannotBeRemoved = false
     override func saveToPreferences(completionHandler: (@Sendable ((any Error)?) -> Void)? = nil) {
+        if let refusal { return completionHandler?(refusal) ?? () }
         saves += 1
+        onSave()
         completionHandler?(nil)
     }
-    override func loadFromPreferences(completionHandler: @escaping @Sendable ((any Error)?) -> Void) { completionHandler(nil) }
+    override func loadFromPreferences(completionHandler: @escaping @Sendable ((any Error)?) -> Void) {
+        completionHandler(isUnreadable ? NSError(domain: NEVPNErrorDomain, code: 1) : nil)
+    }
     override func removeFromPreferences(completionHandler: (@Sendable ((any Error)?) -> Void)? = nil) {
-        isRemoved = true
-        completionHandler?(nil)
+        isRemoved = !cannotBeRemoved
+        completionHandler?(cannotBeRemoved ? NSError(domain: NEVPNErrorDomain, code: 1) : nil)
     }
 }
 
@@ -332,9 +342,16 @@ private struct FakeClient: ConfigKeeping {
     var names: [String] = []
     /// Whether an address is known from before.
     var isKnown = false
+    var deleted: OSAllocatedUnfairLock<[String]> = .init(initialState: [])
+    /// No test asks a real name server.
+    func find(_ hosts: [String], within seconds: Double) async -> [String: String] { [:] }
+    func save(_ config: TunnelConfig, id: String) async throws { if !isWorking { throw TunnelError("The extension is not running.") } }
     func hosts(id: String) async throws -> [String] { names }
     func remember(_ addresses: [String: String], id: String) async throws -> Bool { isKnown || addresses.count == names.count }
-    func remove(id: String) async throws { if !isWorking { throw TunnelError("The extension is not running.") } }
+    func remove(id: String) async throws {
+        if !isWorking { throw TunnelError("The extension is not running.") }
+        deleted.withLock { $0.append(id) }
+    }
     func routesAllTraffic(id: String) async throws -> Bool {
         if !isWorking { throw TunnelError("The extension is not running.") }
         return isFull
@@ -348,6 +365,126 @@ private struct FakeClient: ConfigKeeping {
         settings.providerConfiguration = ["id": UUID().uuidString]
         manager.protocolConfiguration = settings
         return SystemTunnel(manager)
+    }
+
+    private func add(_ endpoint: String, to manager: FakeManager, autoConnect: Bool = true, client: FakeClient, leftovers: Leftovers? = nil) async throws -> Bool {
+        try await SystemTunnel.add(TunnelConfig(parsing: conf(endpoint: endpoint)), name: "Home", autoConnect: autoConnect,
+                                   extensionID: "com.example.vnp.network", client: client,
+                                   leftovers: leftovers ?? Leftovers(defaults: FakeDefaults()), manager: manager)
+    }
+
+    @Test func takesTheProfileBackWhenItCannotBeRead() async {
+        let manager = FakeManager(), client = FakeClient(isWorking: true)
+        manager.isUnreadable = true
+        await #expect(throws: (any Error).self) { try await add("192.0.2.1:51820", to: manager, client: client) }
+        #expect(manager.isRemoved && client.deleted.withLock { $0.count } == 1)
+    }
+
+    @Test func keepsTheConfigOfAProfileThatStays() async {
+        let manager = FakeManager(), client = FakeClient(isWorking: true), leftovers = Leftovers(defaults: FakeDefaults())
+        manager.isUnreadable = true
+        manager.cannotBeRemoved = true
+        await #expect(throws: (any Error).self) { try await add("192.0.2.1:51820", to: manager, client: client, leftovers: leftovers) }
+        #expect(client.deleted.withLock { $0.isEmpty } && leftovers.all.isEmpty)
+    }
+
+    @Test func notesAConfigBeforeItsProfileExists() async throws {
+        let defaults = FakeDefaults(), manager = FakeManager()
+        nonisolated(unsafe) var noted: [String] = []
+        manager.onSave = { noted = defaults.object(forKey: "leftovers") as? [String] ?? [] }
+        _ = try await add("192.0.2.1:51820", to: manager, client: FakeClient(isWorking: true), leftovers: Leftovers(defaults: defaults))
+        // Had VNP been ended there, the next start would delete the key.
+        #expect(noted.count == 1 && noted.first == SystemTunnel(manager).configID)
+        #expect(Leftovers(defaults: defaults).all.isEmpty)
+    }
+
+    @Test func movesAnOldConfigOrLeavesItAsItWas() async throws {
+        func old() -> FakeManager {
+            let manager = FakeManager(), settings = NETunnelProviderProtocol()
+            settings.providerConfiguration = ["autoConnect": true]
+            settings.passwordReference = Data([1])
+            manager.protocolConfiguration = settings
+            return manager
+        }
+        func migrate(_ manager: FakeManager, _ client: FakeClient, _ leftovers: Leftovers) async throws {
+            try await SystemTunnel(manager).migrate(extensionID: "com.example.vnp.network", client: client, leftovers: leftovers) { _ in conf() }
+        }
+        let client = FakeClient(isWorking: true), leftovers = Leftovers(defaults: FakeDefaults())
+        let moved = old()
+        try await migrate(moved, client, leftovers)
+        #expect(SystemTunnel(moved).configID != nil && moved.isOnDemandEnabled && client.deleted.withLock { $0.isEmpty })
+        let refused = old()
+        refused.refusal = TunnelError("No.")
+        await #expect(throws: (any Error).self) { try await migrate(refused, client, leftovers) }
+        // The next try starts from the beginning, and no second copy of the key stays behind.
+        #expect(SystemTunnel(refused).configID == nil && SystemTunnel(refused).isAutoConnect && client.deleted.withLock { $0.count } == 1)
+        let unread = old()
+        unread.isUnreadable = true
+        await #expect(throws: (any Error).self) { try await migrate(unread, client, leftovers) }
+        #expect(SystemTunnel(unread).configID != nil && client.deleted.withLock { $0.count } == 1 && leftovers.all.isEmpty)
+    }
+
+    @Test func leavesAnotherVPNAppAlone() async throws {
+        let other = FakeManager(), home = FakeManager(), client = FakeClient(isWorking: true)
+        _ = try await add("192.0.2.1:51820", to: other, autoConnect: false, client: client)
+        _ = try await add("192.0.2.1:51820", to: home, client: client)
+        let tunnels = [SystemTunnel(other), SystemTunnel(home)]
+        #expect(SystemTunnel.missing(in: tunnels) === tunnels[1])
+        // macOS does this when another VPN app takes over.
+        home.isEnabled = false
+        #expect(SystemTunnel.missing(in: tunnels) == nil)
+        #expect(SystemTunnel.missing(in: []) == nil)
+    }
+
+    @Test func deletesLeftoverKeysLater() async {
+        let defaults = FakeDefaults(), leftovers = Leftovers(defaults: defaults), working = FakeClient(isWorking: true)
+        await #expect(throws: (any Error).self) { try await add("192.0.2.1:51820", to: FakeManager(), client: FakeClient(isWorking: false), leftovers: leftovers) }
+        #expect(leftovers.all.count == 1)
+        leftovers.note("in use")
+        let lost = leftovers.all[0]
+        // Noted since VNP was opened: a server may just be using it.
+        await leftovers.clean(inUse: [], client: working)
+        #expect(leftovers.all.count == 2 && working.deleted.withLock { $0.isEmpty })
+        let next = Leftovers(defaults: defaults)
+        next.note("being added")
+        await next.clean(inUse: ["in use"], client: FakeClient(isWorking: false))
+        #expect(next.all == [lost, "being added"])
+        await next.clean(inUse: ["in use"], client: working)
+        #expect(next.all == ["being added"] && working.deleted.withLock { $0 } == [lost])
+    }
+
+    @Test func noticesWhenAnotherAppTookOver() async throws {
+        let manager = FakeManager(), tunnel = tunnel(manager)
+        manager.isEnabled = true
+        try await tunnel.setAutoConnect(true)
+        #expect(tunnel.isKeptOn)
+        manager.isEnabled = false
+        #expect(!tunnel.isKeptOn && tunnel.isAutoConnect)
+        manager.isEnabled = true
+        manager.isOnDemandEnabled = false
+        #expect(!tunnel.isKeptOn)
+    }
+
+    @Test func addsTheFirstServerSwitchedOffWhenItCannotBeFound() async throws {
+        let offline = FakeClient(isWorking: true, isFull: true, names: ["nowhere.invalid"]), manager = FakeManager()
+        #expect(try await !add("nowhere.invalid:51820", to: manager, client: offline))
+        #expect(manager.saves == 1 && !manager.isOnDemandEnabled && !SystemTunnel(manager).isAutoConnect)
+        #expect(manager.protocolConfiguration?.includeAllNetworks == true)
+        // Nothing to say about one that was to be off anyway.
+        #expect(try await add("nowhere.invalid:51820", to: FakeManager(), autoConnect: false, client: offline))
+        // An address needs no lookup, and neither does a name known from before.
+        for client in [FakeClient(isWorking: true, isFull: true), FakeClient(isWorking: true, isFull: true, names: offline.names, isKnown: true)] {
+            let manager = FakeManager()
+            #expect(try await add("192.0.2.1:51820", to: manager, client: client))
+            #expect(manager.isOnDemandEnabled && SystemTunnel(manager).isAutoConnect)
+        }
+    }
+
+    @Test func leavesNoKeyBehindWhenTheUserRefusesTheProfile() async {
+        let manager = FakeManager(), client = FakeClient(isWorking: true)
+        manager.refusal = NSError(domain: NEVPNErrorDomain, code: NEVPNError.Code.configurationReadWriteFailed.rawValue)
+        await #expect(throws: (any Error).self) { try await add("192.0.2.1:51820", to: manager, client: client) }
+        #expect(client.deleted.withLock { $0.count } == 1)
     }
 
     @Test func keepsTheServerWhenItsConfigCannotBeDeleted() async {
@@ -444,14 +581,31 @@ private struct FakeClient: ConfigKeeping {
     }
 }
 
+/// Not `waitUntilExit`: in an `async` test it sometimes never returned, although the process had ended.
+func end(of process: Process) throws {
+    let end = ContinuousClock.now + .seconds(60)
+    while process.isRunning {
+        guard ContinuousClock.now < end else {
+            process.terminate()
+            throw TunnelError("\(process.executableURL?.lastPathComponent ?? "It") did not end.")
+        }
+        usleep(5000)
+    }
+}
+
 @MainActor private final class FakeLogin: LoginService {
-    var isOn = false, isBlocked = false, isFailing = false, registrations = 0
+    var isOn = false, isBlocked = false, isFailing = false, registrations = 0, removals = 0
+    /// macOS notes the app but waits for the user.
+    var isWaiting = false
     func register() throws {
         registrations += 1
         if isFailing { throw TunnelError("macOS refused.") }
-        isOn = true
+        if isWaiting { isBlocked = true } else { isOn = true }
     }
-    func unregister() { isOn = false }
+    func unregister() {
+        removals += 1
+        isOn = false
+    }
 }
 
 /// Remembers only as long as it lives. Real settings would leave a file in Preferences after every test.
@@ -461,6 +615,7 @@ private final class FakeDefaults: UserDefaults, @unchecked Sendable {
     override func bool(forKey key: String) -> Bool { values[key] as? Bool ?? false }
     override func set(_ value: Any?, forKey key: String) { values[key] = value }
     override func set(_ value: Bool, forKey key: String) { values[key] = value }
+    override func removeObject(forKey key: String) { values[key] = nil }
 }
 
 @MainActor @Suite struct LoginItemTests {
@@ -470,8 +625,53 @@ private final class FakeDefaults: UserDefaults, @unchecked Sendable {
     /// Each call is one more start of the app.
     private func start() throws -> LoginItem {
         let item = LoginItem(service: service, defaults: defaults)
-        try item.start()
+        _ = try item.start()
         return item
+    }
+
+    @Test func saysWhenOnlySystemSettingsCanTurnItOn() throws {
+        let item = LoginItem(service: service, defaults: defaults)
+        service.isBlocked = true
+        #expect(try !item.start() && service.registrations == 0)
+        // Said once. After that it is the user's choice.
+        #expect(try item.start())
+    }
+
+    private var image: LoginItem { LoginItem(service: service, isTemporary: true, defaults: defaults) }
+
+    @Test func waitsForAPlaceToStay() throws {
+        #expect(try image.start() && !service.isOn && service.registrations == 0)
+        // Moved to Applications, this is its first start.
+        #expect(try start().isOn && service.registrations == 1)
+    }
+
+    @Test func makesANewEntryAfterTheDiskImage() throws {
+        #expect(try image.set(true) && service.isOn && service.registrations == 1)
+        // The entry leads to the image, so it goes before the new one is made.
+        #expect(try start().isOn && service.registrations == 2 && service.removals == 1)
+        #expect(try start().isOn && service.registrations == 2)
+    }
+
+    @Test func turnedOnFromTheImageCountsMoreThanAnOlderNo() throws {
+        defaults.set(false, forKey: "autoLaunch")
+        #expect(try !start().isOn)
+        #expect(try image.set(true))
+        #expect(try start().isOn && service.registrations == 2 && service.removals == 1)
+    }
+
+    @Test func staysOffWhenTurnedOffFromTheImage() throws {
+        #expect(try image.set(false))
+        #expect(try !start().isOn && service.registrations == 0)
+    }
+
+    @Test func replacesAnEntryThatIsThereAlready() throws {
+        #expect(try start().set(true))
+        #expect(service.isOn && service.registrations == 2 && service.removals == 1)
+    }
+
+    @Test func saysWhenMacOSWaitsForTheUser() throws {
+        service.isWaiting = true
+        #expect(try !LoginItem(service: service, defaults: defaults).start() && service.registrations == 1)
     }
 
     @Test func isOnAfterTheFirstStart() throws {
@@ -534,23 +734,9 @@ private final class FakeDefaults: UserDefaults, @unchecked Sendable {
     @Test func comparesReleases() throws {
         #expect(try #require(Version("v0.3.0")) < #require(Version("0.4.0")))
         #expect(try #require(Version("0.10.0")) > #require(Version("0.9.9")))
-        #expect(try #require(Version("1.0")) == #require(Version("1.0.0")))
+        #expect(Version("1.0.0") == Version("v1.0.0") && Version("1.0.0")?.description == "1.0.0")
+        for text in ["1", "1.0", "1.0.0.0", "01.0.0", "1.+0.0", "1.0.0 ", "vv1.0.0", "1.0.0-beta"] { #expect(Version(text) == nil, "\(text)") }
         #expect(Version("") == nil && Version("v1.x") == nil && Version("1.-2") == nil && Version("1..2") == nil)
-    }
-
-    private func release(tag: String = "v0.6.0", name: String = "VNP.zip", size: Int = 1_700_000, url: String = "https://example.com/VNP.zip") throws -> Release {
-        let body: [String: Any] = ["tag_name": tag, "assets": [["name": name, "size": size, "browser_download_url": url]]]
-        return try Release(json: JSONSerialization.data(withJSONObject: body))
-    }
-
-    @Test func readsOnlyASensibleRelease() throws {
-        let good = try release()
-        #expect(good.version == Version("0.6.0") && good.size == 1_700_000)
-        #expect(throws: TunnelError.self) { try release(tag: "latest") }
-        #expect(throws: TunnelError.self) { try release(name: "Other.zip") }
-        #expect(throws: TunnelError.self) { try release(url: "http://example.com/VNP.zip") }
-        for size in [0, -1, Release.maxSize + 1] { #expect(throws: TunnelError.self) { try release(size: size) } }
-        #expect(throws: (any Error).self) { try Release(json: Data("<html>".utf8)) }
     }
 
     @Test func unpacksOnlyWithinItsLimits() async throws {
@@ -561,9 +747,9 @@ private final class FakeDefaults: UserDefaults, @unchecked Sendable {
         try Data(count: 3_000_000).write(to: source.appending(path: "big"))
         let pack = Process()
         pack.executableURL = URL(filePath: "/usr/bin/ditto")
-        pack.arguments = ["-c", "-k", "--keepParent", source.path, zip.path]
+        pack.arguments = ["-c", "-k", "--norsrc", "--noextattr", "--keepParent", source.path, zip.path]
         try pack.run()
-        pack.waitUntilExit()
+        try end(of: pack)
         // The archive itself is tiny: only its contents are large.
         #expect(try #require(zip.resourceValues(forKeys: [.fileSizeKey]).fileSize) < 100_000)
         try await Unpack.zip(zip, to: folder.appending(path: "good"), maxSize: 3_000_000)
@@ -621,13 +807,13 @@ private final class FakeDefaults: UserDefaults, @unchecked Sendable {
         let ended = Process()
         ended.executableURL = URL(filePath: "/usr/bin/true")
         try ended.run()
-        ended.waitUntilExit()
+        try end(of: ended)
         let shell = Process()
         shell.executableURL = URL(filePath: "/bin/sh")
         shell.arguments = ["-c", Reopen.script(open: "'\(open.path)'", isRunning: "test -e '\(running.path)'", wait: 2),
                            "/Apps/My VNP.app", String(ended.processIdentifier), "--quietly"]
         try shell.run()
-        shell.waitUntilExit()
+        try end(of: shell)
         return (shell.terminationStatus, try String(contentsOf: calls, encoding: .utf8).split(separator: "\n").map(String.init))
     }
 

@@ -1,5 +1,8 @@
+import Accessibility
 import Combine
+import NetworkExtension
 import SwiftUI
+import VNPCore
 
 /// The menu bar icon and the window under it. SwiftUI's own `MenuBarExtra` cannot be opened by the app itself.
 @main
@@ -13,10 +16,14 @@ final class VNPApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var watching: Set<AnyCancellable> = []
     private var lastClosed = ContinuousClock.now - .seconds(1)
     private var hasLaunched = false
+    private var announcements = Announcements()
 
     static func main() {
+        // Before the model exists: it installs the extension and may connect.
+        OneCopy.keep([Bundle.main.bundleIdentifier ?? ""])
         NSApplication.shared.delegate = shared
         NSApplication.shared.setActivationPolicy(.accessory)
+        NSApplication.shared.mainMenu = .shortcuts(app: "VNP", target: shared, close: #selector(hide))
         NSApplication.shared.run()
     }
 
@@ -27,12 +34,21 @@ final class VNPApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
         item.button?.sendAction(on: .leftMouseDown)
         motion.$position.sink { [item] in item.button?.image = Logo.menuBarImage($0) }.store(in: &watching)
         model.$servers.sink { [weak self] in self?.updateIcon($0) }.store(in: &watching)
+        // It tells before the change; a moment later all of it can be read.
+        model.objectWillChange.receive(on: DispatchQueue.main).sink { [weak self] in self?.announce() }.store(in: &watching)
         panel.delegate = self
         panel.onClose = { [weak self] in self?.hide() }
         model.isWindowInUse = { [panel] in !panel.mayRestart }
-        hasLaunched = true
+        // Before that, what there is to see is seen when the window opens anyway.
+        model.showWindow = { [weak self] isSoon in
+            guard let self, hasLaunched, isSoon || NSApp.isActive || panel.isVisible else { return }
+            show()
+        }
         // The menu bar places the icon a moment after launch, and the window hangs under it.
-        if !isQuiet { DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in self?.show() } }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
+            self?.hasLaunched = true
+            if !isQuiet { self?.show() }
+        }
     }
 
     /// Opened again from Finder or Spotlight.
@@ -41,11 +57,9 @@ final class VNPApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
         return false
     }
 
-    /// Config files opened with VNP from Finder.
+    /// Config files opened with VNP from Finder. The window opens once they are dealt with.
     func application(_ application: NSApplication, open urls: [URL]) {
         model.importFiles(urls.filter(\.isFileURL), isAsking: true)
-        // So that the result can be seen. A launch opens the window itself.
-        if hasLaunched { show() }
     }
 
     /// Started by macOS at login or by an update, not by a person: no window then.
@@ -66,6 +80,13 @@ final class VNPApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
         item.button?.setAccessibilityLabel("VNP: \(state)")
     }
 
+    /// What others see change, VoiceOver says.
+    private func announce() {
+        if let news = announcements.next(state: model.hasRead ? model.title : nil, message: model.message) {
+            AccessibilityNotification.Announcement(news).post()
+        }
+    }
+
     // MARK: - Window
 
     @objc private func toggle() {
@@ -76,18 +97,41 @@ final class VNPApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     private func show() {
         guard !panel.isVisible else { return panel.makeKeyAndOrderFront(nil) }
-        guard let icon = item.button?.window?.frame, let screen = item.button?.window?.screen ?? .main else { return }
         model.isPanelOpen = true
-        panel.open(below: icon, on: screen)
+        panel.open(under: item.isVisible ? item.button?.window?.frame : nil)
+        // The button drops its highlight when the mouse goes up, which ends its own event loop.
+        RunLoop.main.perform(inModes: [.default]) { [weak self] in
+            MainActor.assumeIsolated { if let self, self.panel.isVisible { self.item.button?.highlight(true) } }
+        }
     }
 
-    private func hide() {
+    @objc private func hide() {
         guard panel.isVisible else { return }
         lastClosed = .now
         panel.orderOut(nil)
+        item.button?.highlight(false)
         model.isPanelOpen = false
     }
 
     /// A click elsewhere closes the window.
     func windowDidResignKey(_ notification: Notification) { hide() }
+}
+
+private extension NSMenu {
+    /// Never seen, but macOS takes the usual shortcuts, such as Command-Q and Command-V, from the main menu.
+    static func shortcuts(app: String, target: AnyObject, close: Selector) -> NSMenu {
+        let main = NSMenu()
+        func add(_ title: String, _ items: [(String, Selector, String)]) -> NSMenu {
+            let menu = NSMenu(title: title)
+            for (name, action, key) in items { menu.addItem(withTitle: name, action: action, keyEquivalent: key) }
+            main.addItem(withTitle: title, action: nil, keyEquivalent: "").submenu = menu
+            return menu
+        }
+        let own = add(app, [("Close", close, "w"), ("Quit \(app)", #selector(NSApplication.terminate), "q")])
+        own.items[0].target = target
+        _ = add("Edit", [("Undo", Selector(("undo:")), "z"), ("Redo", Selector(("redo:")), "Z"), ("Cut", #selector(NSText.cut), "x"),
+                         ("Copy", #selector(NSText.copy(_:)), "c"), ("Paste", #selector(NSText.paste), "v"),
+                         ("Select All", #selector(NSText.selectAll), "a")])
+        return main
+    }
 }

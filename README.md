@@ -8,7 +8,7 @@
 
 Give it your config file, and it keeps you connected.
 
-### [Download for Mac](https://github.com/arkonelizarov/vnp/releases/latest/download/VNP.zip)
+### [Download for Mac](https://github.com/arkonelizarov/vnp/releases/latest/download/VNP.dmg)
 
 <img src="docs/screenshot.png" width="420" alt="The VNP window: connected to one of two servers, each with its own switch">
 
@@ -27,7 +27,7 @@ That's all. One small window in the menu bar, and no other settings.
 
 ## Get started
 
-1. [Download VNP](https://github.com/arkonelizarov/vnp/releases/latest/download/VNP.zip), move it to Applications and open it.
+1. [Download VNP](https://github.com/arkonelizarov/vnp/releases/latest/download/VNP.dmg), open it and drag VNP to Applications. Then open VNP from there.
 2. When macOS asks, allow VNP in **System Settings → General → Login Items & Extensions → Network Extensions**.
 3. Click **+**, choose your `.conf` file and allow the VPN.
 
@@ -41,7 +41,7 @@ To remove VNP, right-click each server in VNP and delete it, then move VNP to th
 Yes. You need a `.conf` file from your VPN provider, your company or your own server. VNP is the app, not the server.
 
 **What happens if the VPN drops?**
-VNP reconnects by itself. If your server carries all your internet traffic, macOS also keeps it from going around the VPN while the server is on; your home network, such as a printer, still works, and macOS keeps Apple push notifications and connections to your devices nearby outside the VPN. A little traffic can slip past for a second or two while VNP reconnects, and for a few seconds when it updates itself. If your config has no `DNS` line, your router may still see the names of the sites you open. Turn the server off to use the internet without the VPN.
+VNP reconnects by itself. If your server carries all your internet traffic, macOS also keeps it from going around the VPN while the server is on; your home network, such as a printer, still works, and macOS keeps Apple push notifications and connections to your devices nearby outside the VPN. A little traffic can slip past for a second or two while VNP reconnects or switches servers, and for a few seconds when it updates itself. If your config has no `DNS` line, your router may still see the names of the sites you open. Turn the server off to use the internet without the VPN.
 
 **What does it cost?**
 Nothing. There is no trial, no subscription and no account.

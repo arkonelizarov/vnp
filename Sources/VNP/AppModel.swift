@@ -4,15 +4,6 @@ import ServiceManagement
 import UniformTypeIdentifiers
 import VNPCore
 
-struct Server: Identifiable, Equatable {
-    let name: String
-    let endpoint: String
-    let status: NEVPNStatus
-    let isAutoConnect: Bool
-    var id: String { name }
-    var isOn: Bool { [.connected, .connecting, .reasserting].contains(status) }
-}
-
 extension SMAppService: @retroactive LoginService {
     public var isOn: Bool { status == .enabled }
     public var isBlocked: Bool { status == .requiresApproval }
@@ -52,39 +43,48 @@ final class AppModel: ObservableObject {
         set {
             if notice?.server == nil { notice = nil }
             do {
-                if try !loginItem.set(newValue) { notice = Notice(text: "Allow VNP in System Settings → General → Login Items.") }
+                if try !loginItem.set(newValue) { notice = Self.autoLaunchBlocked }
             } catch { notice = Self.autoLaunchFailed(error) }
             opensAtLogin = loginItem.isOn
         }
     }
+    private static let autoLaunchBlocked = Notice(text: "Allow VNP in System Settings → General → Login Items.")
     private static func autoLaunchFailed(_ error: Error) -> Notice {
-        NSLog("VNP auto-launch failed: %@", error.localizedDescription)
-        return Notice(text: "Could not change Auto-launch.")
+        Notice(text: Problem.text(for: error, otherwise: "Could not change Auto-launch."))
     }
     @Published private var opensAtLogin = false
-    private let loginItem = LoginItem(service: SMAppService.mainApp)
+    private let loginItem = LoginItem(service: SMAppService.mainApp, isTemporary: Place.isTemporary(Bundle.main.bundleURL))
 
     private var tunnels: [SystemTunnel] = []
     private var lastStatus: [String: NEVPNStatus] = [:]
-    /// What the user asked for last. It replaces anything still under way.
-    private var pending: (name: String, task: Task<Void, Never>)?
+    private lazy var requests = Requests { [weak self] in self?.publish() }
+    /// Servers being deleted. They leave the list at once and come back if that fails.
+    private var deleting: Set<String> = []
+    private let leftovers = Leftovers()
+    /// Work that follows a change of status, one after the other.
+    private var followUp: Task<Void, Never>?
     private var statisticsLoop: Task<Void, Never>?
     private let extensionID = (Bundle.main.bundleIdentifier ?? "") + ".network"
     private let client: ConfigClient
     private let installer = ExtensionInstaller()
     private let updater: Updater
-    @Published private(set) var extensionState = ExtensionInstaller.State.starting
+    @Published private(set) var extensionState = ExtensionState.starting
 
     var selected: Server? { servers.first { $0.name == selectedName } ?? servers.first }
-    var active: Server? { servers.first(where: \.isOn) }
-    var current: Server? { active ?? selected }
+    /// The one the header is about.
+    var current: Server? { servers.first(where: \.isOn) ?? servers.first { $0.status == .disconnecting } ?? selected }
     var isBusy: Bool { servers.contains { [.connecting, .disconnecting, .reasserting].contains($0.status) } }
 
-    /// Connecting, adding a server, or someone at the window or a dialog: no moment to restart for an update.
-    private var isInUse: Bool { isBusy || pending != nil || adding > 0 || isWindowInUse() }
+    /// Connecting, adding or deleting a server, or someone at the window or a dialog: no moment to restart for an update.
+    private var isInUse: Bool { isBusy || requests.current != nil || adding > 0 || !deleting.isEmpty || isWindowInUse() }
     /// Until the window is known, it counts as in use.
     var isWindowInUse: () -> Bool = { true }
-    private var adding = 0
+    /// Every question and every file dialog closes the window, so it is opened again to show what came of it.
+    /// The window does not take the keyboard from someone who has gone on to another app, unless that is `soon` after they asked.
+    var showWindow: (_ isSoon: Bool) -> Void = { _ in }
+    @Published private(set) var adding = 0
+    /// Until the servers have been read, nothing is known about their state.
+    private(set) var hasRead = false
 
     init() {
         selectedName = UserDefaults.standard.string(forKey: "selected")
@@ -92,21 +92,22 @@ final class AppModel: ObservableObject {
         func info(_ key: String) -> String { Bundle.main.object(forInfoDictionaryKey: key) as? String ?? "" }
         client = ConfigClient(service: info("VNPService"), extensionID: extensionID, team: info("VNPTeam"))
         updater = Updater(repository: info("VNPUpdateRepository"), team: info("VNPTeam"))
-        do { try loginItem.start() } catch { notice = Self.autoLaunchFailed(error) }
+        do { if try !loginItem.start() { notice = Self.autoLaunchBlocked } } catch { notice = Self.autoLaunchFailed(error) }
         opensAtLogin = loginItem.isOn
         installer.onChange = { [weak self] state in
             guard let self else { return }
             self.extensionState = state
             if state == .ready { Task { await self.start() } }
         }
-        installer.activate(extensionID)
+        // macOS installs the extension from Applications only.
+        if Place.isTemporary(Bundle.main.bundleURL) { extensionState = .failed(Place.moveFirst) } else { installer.activate(extensionID) }
         updater.onNote = { [weak self] in self?.updateNote = $0 }
         updater.start(isEnabled: { [weak self] in self?.autoUpdate ?? false }, mayRestart: { [weak self] in self?.isInUse == false })
         Task { [weak self] in
             await self?.reload()
             for await _ in NotificationCenter.default.notifications(named: .NEVPNStatusDidChange).map({ _ in () }) {
                 guard let self else { return }
-                await self.statusChanged()
+                self.statusChanged()
             }
         }
         Task { [weak self] in
@@ -138,7 +139,7 @@ final class AppModel: ObservableObject {
             do {
                 try await tunnel.migrate(extensionID: extensionID, client: client)
                 await protect(tunnel)
-            } catch { notice = Notice(server: tunnel.name, text: error.localizedDescription) }
+            } catch { notice = Notice(server: tunnel.name, text: Problem.text(for: error, otherwise: "Delete it and add it again")) }
         }
         publish()
         // macOS keeps the tunnel up by itself, but not always after an update: for a moment it does not
@@ -147,48 +148,65 @@ final class AppModel: ObservableObject {
         let isStillOff = await Retry.run { serverToTurnOn != nil } action: {
             if let name = serverToTurnOn { connect(name) }
         }
-        if isStillOff, let name = serverToTurnOn { notice = Notice(server: name, text: Self.shouldBeOn) }
+        if isStillOff, let name = serverToTurnOn { notice = Notice(server: name, text: TunnelError.shouldBeOn.localizedDescription) }
+        // Last, because the extension may take its time, and only when it is known which configs are in use.
+        if await reload() { await leftovers.clean(inUse: tunnels.compactMap(\.configID), client: client) }
     }
 
     /// A server that should be on, while none is and nobody is changing that.
     private var serverToTurnOn: String? {
-        guard pending == nil, tunnels.allSatisfy({ [.disconnected, .invalid].contains($0.status) }) else { return nil }
-        return tunnels.first(where: \.isAutoConnect)?.name
+        requests.current == nil && deleting.isEmpty ? SystemTunnel.missing(in: tunnels)?.name : nil
     }
 
-    private func reload() async {
-        do { tunnels = try await SystemTunnel.loadAll() } catch { notice = Notice(text: error.localizedDescription) }
+    /// Returns whether the servers could be read.
+    @discardableResult private func reload() async -> Bool {
+        var isRead = true
+        do { tunnels = try await SystemTunnel.loadAll() } catch {
+            notice = Notice(text: Self.unread(error))
+            isRead = false
+        }
         // A server that was already on when VNP opened has not just connected.
         for tunnel in tunnels where lastStatus[tunnel.name] == nil { lastStatus[tunnel.name] = tunnel.status }
         publish()
+        hasRead = true
         updateStatisticsLoop()
+        return isRead
     }
 
     private func publish() {
         let new = tunnels
-            .map { Server(name: $0.name, endpoint: $0.endpoint, status: $0.status, isAutoConnect: $0.isAutoConnect) }
+            .filter { !deleting.contains($0.name) }
+            .map { Server(name: $0.name, endpoint: $0.endpoint, status: $0.status, isKeptOn: $0.isKeptOn, request: requests.current) }
             .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
         if servers != new { servers = new }
     }
 
-    private func statusChanged() async {
+    private func statusChanged() {
         publish()
         updateStatisticsLoop()
         for tunnel in tunnels {
-            let old = lastStatus.updateValue(tunnel.status, forKey: tunnel.name)
-            // Coming back from a short drop is still the same connection.
-            if tunnel.status == .connected, old != .connected, old != .reasserting {
-                if notice?.server == tunnel.name, notice?.text != Self.withoutScripts { notice = nil }
-                // If it fails, the old key stays known and goes at the next connection.
-                try? await tunnel.finishMigration()
-                // Its address may have been out of reach when VNP opened.
-                await protect(tunnel)
+            let new = tunnel.status, old = lastStatus.updateValue(new, forKey: tunnel.name), previous = followUp
+            // It may take a while, and the next change must be seen meanwhile.
+            followUp = Task {
+                await previous?.value
+                await follow(tunnel, from: old, to: new)
             }
-            // macOS goes on trying by itself. What matters then is that the server should be on.
-            if tunnel.status == .disconnected, old == .connecting, notice != Notice(server: tunnel.name, text: Self.shouldBeOn),
-               let reason = await tunnel.lastError() {
-                notice = Notice(server: tunnel.name, text: reason)
-            }
+        }
+    }
+
+    private func follow(_ tunnel: SystemTunnel, from old: NEVPNStatus?, to new: NEVPNStatus) async {
+        // Coming back from a short drop is still the same connection.
+        if new == .connected, old != .connected, old != .reasserting {
+            if notice?.server == tunnel.name, notice?.text != Self.withoutScripts { notice = nil }
+            // If it fails, the old key stays known and goes at the next connection.
+            try? await tunnel.finishMigration()
+            // Its address may have been out of reach when VNP opened.
+            await protect(tunnel)
+        }
+        // macOS goes on trying by itself. What matters then is that the server should be on.
+        if new == .disconnected, old == .connecting, tunnel.isKeptOn,
+           notice != Notice(server: tunnel.name, text: TunnelError.shouldBeOn.localizedDescription), let reason = await tunnel.lastError(), tunnel.isOff {
+            notice = Notice(server: tunnel.name, text: reason)
         }
     }
 
@@ -204,40 +222,39 @@ final class AppModel: ObservableObject {
         }
     }
 
-    private static let shouldBeOn = "Should be on, but could not connect"
+    private static func unread(_ error: Error) -> String {
+        Problem.text(for: error, otherwise: "Could not read the servers. Quit VNP and open it again.")
+    }
     private static let unchecked = "Could not check its protection"
 
     // MARK: - Connection
 
-    func toggle() {
-        if let active {
-            notice = nil
-            run(active.name) { try await $0.disconnect() }
-        } else if let selected {
-            connect(selected.name)
+    /// Always possible, whatever the server or another one is doing: the last press wins.
+    func press(_ server: Server) {
+        notice = nil
+        if server.whenPressed.isOn { return connect(server.name) }
+        guard let tunnel = tunnels.first(where: { $0.name == server.name }) else { return }
+        start(server.whenPressed, orSay: "Could not turn it off. Try again.") { try await tunnel.disconnect() } isDone: {
+            tunnel.isOff || tunnel.status == .disconnecting
         }
     }
 
-    func connect(_ name: String) {
-        selectedName = name
-        // Not at launch, when nobody has seen the notice yet.
-        if isPanelOpen { notice = nil }
-        run(name) { [tunnels, client] tunnel in
-            try await tunnel.connect(insteadOf: tunnels.filter { $0.name != name }, client: client)
-        }
-    }
-
-    private func run(_ name: String, _ action: @escaping @MainActor (SystemTunnel) async throws -> Void) {
+    private func connect(_ name: String) {
         guard let tunnel = tunnels.first(where: { $0.name == name }) else { return }
-        let previous = pending?.task
-        previous?.cancel()
-        pending = (name, Task {
-            await previous?.value
-            guard !Task.isCancelled else { return }
-            do { try await action(tunnel) } catch is CancellationError {} catch { notice = Notice(server: name, text: error.localizedDescription) }
-            if !Task.isCancelled { pending = nil }
-            publish()
-        })
+        selectedName = name
+        let others = tunnels.filter { $0.name != name }
+        start(Server.Request(name: name, isOn: true), orSay: "Could not turn it on. Try again.") { [client] in
+            try await tunnel.connect(insteadOf: others, client: client)
+        } isDone: { !tunnel.isOff && tunnel.status != .disconnecting }
+    }
+
+    private func start(_ request: Server.Request, orSay failure: String, action: @escaping @MainActor () async throws -> Void,
+                       isDone: @escaping @MainActor () -> Bool) {
+        requests.start(request, action: action, isDone: isDone) { [weak self] error in
+            self?.notice = Notice(server: request.name, text: Problem.text(for: error, otherwise: failure))
+            // What could not be saved must not look as if it had been.
+            await self?.reload()
+        }
     }
 
     func openExtensionSettings() {
@@ -254,7 +271,7 @@ final class AppModel: ObservableObject {
         panel.allowsMultipleSelection = true
         panel.allowedContentTypes = [UTType(filenameExtension: "conf") ?? .data, .plainText]
         NSApp.activate(ignoringOtherApps: true)
-        guard panel.runModal() == .OK else { return }
+        guard panel.runModal() == .OK else { return showWindow(true) }
         importFiles(panel.urls)
     }
 
@@ -262,7 +279,14 @@ final class AppModel: ObservableObject {
     /// must not add a server, let alone turn it on, without a word.
     func importFiles(_ urls: [URL], isAsking: Bool = false) {
         notice = nil
+        adding += 1
         Task {
+            var asked = ContinuousClock.now
+            defer {
+                adding -= 1
+                showWindow(.now - asked < .seconds(3))
+            }
+            if !isAsking { showWindow(true) }
             for url in urls {
                 let name = url.deletingPathExtension().lastPathComponent
                 do {
@@ -270,34 +294,47 @@ final class AppModel: ObservableObject {
                     if isAsking {
                         let config = try TunnelConfig(parsing: text)
                         // Right after launch the list may not be known yet, and the question depends on it.
-                        tunnels = try await SystemTunnel.loadAll()
-                        guard confirm(config, name: name) else { return }
+                        try await loadTunnels()
+                        let isWanted = await confirm(config, name: name)
+                        asked = .now
+                        guard isWanted else { continue }
+                        showWindow(true)
                     }
                     try await add(text, name: name)
-                } catch { notice = Notice(text: "\(url.lastPathComponent): \(error.localizedDescription)") }
+                } catch {
+                    notice = Notice(text: "\(url.lastPathComponent): \(Problem.text(for: error, otherwise: "Could not read the file."))")
+                }
             }
         }
     }
 
     func importClipboard() {
         notice = nil
+        let copied = NSPasteboard.general.changeCount
         guard let text = NSPasteboard.general.string(forType: .string) else {
             notice = Notice(text: "The clipboard has no text.")
             return
         }
         do { _ = try TunnelConfig(parsing: text) } catch { return notice = Notice(text: error.localizedDescription) }
-        guard let name = askName() else { return }
+        guard let name = askName() else { return showWindow(true) }
+        adding += 1
         Task {
+            let asked = ContinuousClock.now
+            defer {
+                adding -= 1
+                showWindow(.now - asked < .seconds(3))
+            }
+            showWindow(true)
             do {
                 try await add(text, name: name)
-                // The config holds a private key: do not leave it on the clipboard.
-                NSPasteboard.general.clearContents()
+                // The config holds a private key: do not leave it on the clipboard. Something copied since then stays.
+                if NSPasteboard.general.changeCount == copied { NSPasteboard.general.clearContents() }
             } catch { notice = Notice(text: error.localizedDescription) }
         }
     }
 
     /// The name and the addresses come from the file, so they are shown cut to a sensible length.
-    private func confirm(_ config: TunnelConfig, name: String) -> Bool {
+    private func confirm(_ config: TunnelConfig, name: String) async -> Bool {
         let servers = config.endpoints
         let alert = NSAlert()
         alert.messageText = "Add “\(name.components(separatedBy: .newlines).joined(separator: " ").prefix(60))”?"
@@ -306,11 +343,20 @@ final class AppModel: ObservableObject {
             + (tunnels.isEmpty ? " It turns on right away." : "")
         alert.addButton(withTitle: "Add")
         alert.addButton(withTitle: "Cancel")
-        NSApp.activate(ignoringOtherApps: true)
-        return alert.runModal() == .alertFirstButtonReturn
+        // Not right here: while a dialog runs inside a task, all others wait, also the news that the extension is ready.
+        // In this mode a second question waits for the answer to the first.
+        return await withCheckedContinuation { continuation in
+            RunLoop.main.perform(inModes: [.default]) {
+                MainActor.assumeIsolated {
+                    NSApp.activate(ignoringOtherApps: true)
+                    continuation.resume(returning: alert.runModal() == .alertFirstButtonReturn)
+                }
+            }
+        }
     }
 
     private static let withoutScripts = "Added without its scripts"
+    private static let notFound = "Added but off: server not found"
 
     private func askName() -> String? {
         let field = NSTextField(string: "WireGuard")
@@ -326,12 +372,14 @@ final class AppModel: ObservableObject {
         return alert.runModal() == .alertFirstButtonReturn ? field.stringValue : nil
     }
 
+    private func loadTunnels() async throws {
+        do { tunnels = try await SystemTunnel.loadAll() } catch { throw TunnelError(Self.unread(error)) }
+    }
+
     private func add(_ text: String, name: String) async throws {
-        guard extensionState == .ready else { throw TunnelError("Allow VNP in System Settings first.") }
-        adding += 1
-        defer { adding -= 1 }
         let config = try TunnelConfig(parsing: text)
-        tunnels = try await SystemTunnel.loadAll()
+        try await ExtensionState.waitUntilReady { extensionState }
+        try await loadTunnels()
         let base = name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "WireGuard" : name
         var unique = base
         var counter = 2
@@ -340,36 +388,57 @@ final class AppModel: ObservableObject {
             counter += 1
         }
         // The first server auto-connects; later ones are up to the user.
-        _ = try await SystemTunnel.add(config, name: unique, autoConnect: tunnels.isEmpty, extensionID: extensionID, client: client)
+        let isAsAsked: Bool
+        do {
+            isAsAsked = try await SystemTunnel.add(config, name: unique, autoConnect: tunnels.isEmpty, extensionID: extensionID, client: client)
+        } catch { throw TunnelError(Problem.adding(error)) }
         await reload()
         selectedName = unique
-        if config.hadScripts {
+        if !isAsAsked {
+            notice = Notice(server: unique, text: Self.notFound)
+        } else if config.hadScripts {
             notice = Notice(server: unique, text: Self.withoutScripts)
         }
     }
 
     func remove(_ server: Server) {
-        guard !server.isOn else {
-            notice = Notice(server: server.name, text: "Turn it off before deleting")
-            return
-        }
+        guard mayDelete(server.name) else { return }
         let alert = NSAlert()
         alert.messageText = "Delete “\(server.name)”?"
         alert.informativeText = "The config and its private key will be deleted from this Mac. This cannot be undone."
-        alert.addButton(withTitle: "Delete")
+        let delete = alert.addButton(withTitle: "Delete")
+        delete.hasDestructiveAction = true
+        // Return must not delete anything. Escape cancels.
+        delete.keyEquivalent = ""
         alert.addButton(withTitle: "Cancel")
         NSApp.activate(ignoringOtherApps: true)
-        guard alert.runModal() == .alertFirstButtonReturn else { return }
-        let connecting = pending?.name == server.name ? pending?.task : nil
-        if let connecting {
-            connecting.cancel()
-            pending = nil
-        }
+        let isConfirmed = alert.runModal() == .alertFirstButtonReturn
+        showWindow(true)
+        // The question may have been open for long.
+        guard isConfirmed, mayDelete(server.name), let tunnel = tunnels.first(where: { $0.name == server.name }) else { return }
+        deleting.insert(server.name)
+        publish()
         Task {
-            await connecting?.value
-            do { try await tunnels.first { $0.name == server.name }?.remove(client: client) }
-            catch { notice = Notice(server: server.name, text: error.localizedDescription) }
+            // Whatever is still being done may involve this server too.
+            await requests.finish()
+            let end = ContinuousClock.now + .seconds(10)
+            while !tunnel.isOff, ContinuousClock.now < end { try? await Task.sleep(for: .milliseconds(50)) }
+            do {
+                guard tunnel.isOff, !tunnel.isKeptOn else { throw TunnelError("Still connected. Try again in a moment.") }
+                try await tunnel.remove(client: client)
+                // Not for a moment back in the list.
+                tunnels.removeAll { $0 === tunnel }
+            } catch { notice = Notice(server: server.name, text: Problem.text(for: error, otherwise: "Could not delete it. Try again.")) }
+            deleting.remove(server.name)
             await reload()
         }
+    }
+
+    /// Says so if not.
+    private func mayDelete(_ name: String) -> Bool {
+        guard let server = servers.first(where: { $0.name == name }) else { return false }
+        guard let reason = server.whyNotDeleted else { return true }
+        notice = Notice(server: name, text: reason)
+        return false
     }
 }

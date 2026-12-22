@@ -10,7 +10,9 @@ public final class SystemTunnel {
     public var status: NEVPNStatus { manager.connection.status }
     public var endpoint: String { manager.protocolConfiguration?.serverAddress ?? "" }
     public var isAutoConnect: Bool { settings?.providerConfiguration?["autoConnect"] as? Bool ?? false }
-    private var configID: String? { settings?.providerConfiguration?["id"] as? String }
+    /// Whether macOS really does that. It stops when another VPN app takes over or the user says so in System Settings.
+    public var isKeptOn: Bool { isAutoConnect && manager.isEnabled && manager.isOnDemandEnabled }
+    public var configID: String? { settings?.providerConfiguration?["id"] as? String }
     private var settings: NETunnelProviderProtocol? { manager.protocolConfiguration as? NETunnelProviderProtocol }
 
     init(_ manager: NETunnelProviderManager) { self.manager = manager }
@@ -19,27 +21,61 @@ public final class SystemTunnel {
         try await NETunnelProviderManager.loadAllFromPreferences().map(SystemTunnel.init)
     }
 
-    public static func add(_ config: TunnelConfig, name: String, autoConnect: Bool,
-                           extensionID: String, client: ConfigClient) async throws -> SystemTunnel {
+    /// Returns false when the server was to be on but could not be found, such as without internet: it is then added
+    /// switched off. Switched on, macOS would block the lookup that could still find it.
+    public static func add(_ config: TunnelConfig, name: String, autoConnect: Bool, extensionID: String, client: some ConfigKeeping,
+                           leftovers: Leftovers = Leftovers(), manager: NETunnelProviderManager = NETunnelProviderManager()) async throws -> Bool {
+        try await store(config, client: client, leftovers: leftovers) { id in
+            try await add(config, id: id, name: name, autoConnect: autoConnect, extensionID: extensionID, client: client, manager: manager)
+        }
+    }
+
+    /// There is a profile that needs its config, although something went wrong.
+    private struct Kept: Error { let reason: any Error }
+
+    /// Gives the extension a config and makes a profile for it. Without the profile the config goes again: it holds a key.
+    /// It is noted before, so that this also works after VNP was ended halfway.
+    private static func store<Result>(_ config: TunnelConfig, client: some ConfigKeeping, leftovers: Leftovers,
+                                      makeProfile: (String) async throws -> Result) async throws -> Result {
         let id = UUID().uuidString
-        try await client.save(config, id: id)
+        leftovers.note(id)
+        do {
+            try await client.save(config, id: id)
+            let result = try await makeProfile(id)
+            leftovers.forget(id)
+            return result
+        } catch let error as Kept {
+            leftovers.forget(id)
+            throw error.reason
+        } catch {
+            do {
+                try await client.remove(id: id)
+                leftovers.forget(id)
+            } catch { Problem.note(error, while: "The config is deleted at the next start.") }
+            throw error
+        }
+    }
+
+    private static func add(_ config: TunnelConfig, id: String, name: String, autoConnect: Bool, extensionID: String,
+                            client: some ConfigKeeping, manager: NETunnelProviderManager) async throws -> Bool {
         let settings = NETunnelProviderProtocol()
         settings.providerBundleIdentifier = extensionID
         settings.serverAddress = config.endpoint ?? name
-        settings.providerConfiguration = ["autoConnect": autoConnect, "id": id]
         settings.closeBypass(config.routesAllTraffic)
-        // It may connect as soon as it is saved. Without internet now, it is looked up when connecting.
-        if config.routesAllTraffic { _ = try? await client.lookUp(id: id) }
-        let manager = NETunnelProviderManager()
+        // It may connect as soon as it is saved, so the address must be known by then.
+        let isFound = config.routesAllTraffic ? try await client.lookUp(id: id) : true
+        settings.providerConfiguration = ["autoConnect": autoConnect && isFound, "id": id]
         manager.protocolConfiguration = settings
         manager.localizedDescription = name
         manager.isEnabled = true
-        let tunnel = SystemTunnel(manager)
-        do { try await tunnel.save(onDemand: autoConnect) } catch {
-            try? await client.remove(id: id)
+        manager.setOnDemand(autoConnect && isFound)
+        try await manager.saveToPreferences()
+        do { try await manager.loadFromPreferences() } catch {
+            // Without its config the profile would only block the internet, so they go or stay together.
+            do { try await manager.removeFromPreferences() } catch { throw Kept(reason: error) }
             throw error
         }
-        return tunnel
+        return isFound || !autoConnect
     }
 
     /// Protects a server that carries all traffic, and looks it up while that is still possible:
@@ -56,7 +92,11 @@ public final class SystemTunnel {
     /// A server that is on stays on: macOS reconnects it after drops, sleep and restarts.
     public func connect() async throws {
         try await setAutoConnect(true)
-        try manager.connection.startVPNTunnel()
+        do { try manager.connection.startVPNTunnel() } catch {
+            // It is switched on by now, and macOS goes on trying.
+            Problem.note(error, while: "The connection did not start.")
+            throw TunnelError.shouldBeOn
+        }
     }
 
     /// A server that is off stays off until the user turns it on again.
@@ -78,11 +118,16 @@ public final class SystemTunnel {
         try await connect()
     }
 
-    private var isOff: Bool { [.disconnected, .invalid].contains(status) }
+    /// The server that should be on, while none is.
+    public static func missing(in tunnels: [SystemTunnel]) -> SystemTunnel? {
+        tunnels.allSatisfy(\.isOff) ? tunnels.first(where: \.isKeptOn) : nil
+    }
+
+    public var isOff: Bool { [.disconnected, .invalid].contains(status) }
 
     /// Why the last connection ended, if macOS knows.
     public func lastError() async -> String? {
-        do { try await manager.connection.fetchLastDisconnectError() } catch { return error.localizedDescription }
+        do { try await manager.connection.fetchLastDisconnectError() } catch { return Problem.disconnect(error) }
         return nil
     }
 
@@ -115,13 +160,23 @@ public final class SystemTunnel {
     }
 
     /// VNP 0.2 kept the config in the user's keychain, which the system extension cannot read.
-    public func migrate(extensionID: String, client: ConfigClient) async throws {
+    public func migrate(extensionID: String, client: some ConfigKeeping) async throws {
+        try await migrate(extensionID: extensionID, client: client, leftovers: Leftovers(), load: TunnelKeychain.load)
+    }
+
+    func migrate(extensionID: String, client: some ConfigKeeping, leftovers: Leftovers, load: (Data) throws -> String) async throws {
         guard configID == nil, let settings, let reference = settings.passwordReference else { return }
-        let id = UUID().uuidString
-        try await client.save(TunnelConfig(parsing: TunnelKeychain.load(reference: reference)), id: id)
-        settings.providerBundleIdentifier = extensionID
-        settings.providerConfiguration = ["autoConnect": isAutoConnect, "id": id]
-        try await save(onDemand: isAutoConnect)
+        let old = settings.providerConfiguration
+        try await Self.store(TunnelConfig(parsing: load(reference)), client: client, leftovers: leftovers) { id in
+            settings.providerBundleIdentifier = extensionID
+            settings.providerConfiguration = ["autoConnect": isAutoConnect, "id": id]
+            manager.setOnDemand(isAutoConnect)
+            do { try await manager.saveToPreferences() } catch {
+                settings.providerConfiguration = old
+                throw error
+            }
+            do { try await manager.loadFromPreferences() } catch { throw Kept(reason: error) }
+        }
     }
 
     /// Deletes the old keychain copy once the new extension has connected with its own. The key goes
@@ -148,8 +203,7 @@ public final class SystemTunnel {
     }
 
     private func save(onDemand: Bool) async throws {
-        manager.onDemandRules = [NEOnDemandRuleConnect()]
-        manager.isOnDemandEnabled = onDemand
+        manager.setOnDemand(onDemand)
         try await manager.saveToPreferences()
         // A profile must be loaded again before it can be started.
         try await manager.loadFromPreferences()
@@ -162,9 +216,17 @@ private extension ConfigKeeping {
         let hosts = try await hosts(id: id)
         guard !hosts.isEmpty else { return true }
         let isKnown = try await remember([:], id: id)
-        let found = await ServerLookup.find(hosts, within: isKnown ? 2 : 5)
+        let found = await find(hosts, within: isKnown ? 2 : 5)
         try Task.checkCancellation()
         return try await remember(found, id: id)
+    }
+}
+
+private extension NETunnelProviderManager {
+    /// Whether macOS connects it by itself, again and again.
+    func setOnDemand(_ isOn: Bool) {
+        onDemandRules = [NEOnDemandRuleConnect()]
+        isOnDemandEnabled = isOn
     }
 }
 

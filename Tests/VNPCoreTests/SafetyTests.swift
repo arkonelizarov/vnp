@@ -1,4 +1,5 @@
 import Foundation
+import os
 import Security
 import Testing
 @testable import VNPCore
@@ -13,12 +14,43 @@ import Testing
         return app
     }
 
+    private func write(_ version: String, identifier: String = "com.example.vnp", into app: URL) throws {
+        let info = ["CFBundleIdentifier": identifier, "CFBundleShortVersionString": version]
+        try FileManager.default.createDirectory(at: app.appending(path: "Contents"), withIntermediateDirectories: true)
+        try PropertyListSerialization.data(fromPropertyList: info, format: .xml, options: 0).write(to: app.appending(path: "Contents/Info.plist"))
+    }
+
+    @Test func takesOnlyTheAppThatWasPromised() throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let app = try make("VNP.test", holding: "new"), promised = try #require(Version("1.2.3"))
+        #expect(!AppInfo.isExpected(app, identifier: "com.example.vnp", version: promised))
+        try write("1.2.3", into: app)
+        #expect(AppInfo.isExpected(app, identifier: "com.example.vnp", version: promised))
+        #expect(!AppInfo.isExpected(app, identifier: "com.example.other", version: promised))
+        try write("1.2.2", into: app)
+        #expect(!AppInfo.isExpected(app, identifier: "com.example.vnp", version: promised))
+    }
+
+    @Test func takesNothingThatComesWithSomethingElse() throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        #expect(throws: (any Error).self) { try Update.app(named: "VNP.test", in: folder) }
+        let app = try make("VNP.test", holding: "new")
+        #expect(try Update.app(named: "VNP.test", in: folder).path == app.path)
+        for name in ["._VNP.test", ".hidden", "Read me.txt"] {
+            let extra = folder.appending(path: name)
+            try Data().write(to: extra)
+            #expect(throws: TunnelError.self, "\(name)") { try Update.app(named: "VNP.test", in: folder) }
+            try FileManager.default.removeItem(at: extra)
+        }
+        #expect(throws: TunnelError.self) { try Update.app(named: "Other.test", in: folder) }
+    }
+
     private func version(_ app: URL) -> String? { try? String(contentsOf: app.appending(path: "version"), encoding: .utf8) }
 
     @Test func takesOnlyANewerVersion() throws {
         let current = try #require(Version("0.5.4"))
-        for newer in ["v0.5.5", "v0.5.10", "v0.6.0", "v1"] { #expect(try current < #require(Version(newer))) }
-        for other in ["v0.5.4", "v0.5.4.0", "v0.5.3", "v0.4.9", "v0"] { #expect(try !(current < #require(Version(other)))) }
+        for newer in ["v0.5.5", "v0.5.10", "v0.6.0", "v1.0.0"] { #expect(try current < #require(Version(newer))) }
+        for other in ["v0.5.4", "v0.5.3", "v0.4.9", "v0.0.0"] { #expect(try !(current < #require(Version(other)))) }
         #expect(Version("99999999999999999999") == nil && Version("1.2.3.4.5") == nil && Version("0.6.0-beta") == nil)
     }
 
@@ -56,14 +88,26 @@ import Testing
             try? FileManager.default.removeItem(at: folder)
         }
         let installed = try make("VNP.test", holding: "old"), new = try make("new/VNP.test", holding: "new")
-        #expect(throws: (any Error).self) { try Update.replace(installed, with: folder.appending(path: "missing.test")) }
+        let next = try #require(Version("1.0.1"))
+        // Without a version of its own it is not known to be older.
+        #expect(throws: TunnelError.self) { try Update.replace(installed, with: new, version: next) }
+        try write("1.0.0", into: installed)
+        #expect(throws: (any Error).self) { try Update.replace(installed, with: folder.appending(path: "missing.test"), version: next) }
         #expect(version(installed) == "old")
         // A folder where nothing can be changed.
         let locked = try make("locked/VNP.test", holding: "old")
+        try write("1.0.0", into: locked)
         try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: folder.appending(path: "locked").path)
-        #expect(throws: (any Error).self) { try Update.replace(locked, with: new) }
+        #expect(throws: (any Error).self) { try Update.replace(locked, with: new, version: next) }
         #expect(version(locked) == "old" && version(new) == "new")
-        try Update.replace(installed, with: new)
+        // Someone has put this or a newer version there by hand, while the old one was still running.
+        for already in ["1.0.1", "1.1.0"] {
+            try write(already, into: installed)
+            #expect(throws: TunnelError.self) { try Update.replace(installed, with: new, version: next) }
+            #expect(version(installed) == "old" && version(new) == "new")
+        }
+        try write("1.0.0", into: installed)
+        try Update.replace(installed, with: new, version: next)
         #expect(version(installed) == "new")
         #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).sorted() == ["VNP.test", "locked", "new"])
     }
@@ -116,6 +160,70 @@ import Testing
         #expect(Unpack.app(named: "VNP.app", in: folder.appending(path: "real")) != nil)
     }
 
+    @Test func refusesAndRemovesALockedFolder() async throws {
+        defer { Unpack.remove(folder) }
+        let inner = folder.appending(path: "inner"), locked = inner.appending(path: "locked"), zip = folder.appending(path: "locked.zip")
+        try FileManager.default.createDirectory(at: locked, withIntermediateDirectories: true)
+        try Data(count: 100_000).write(to: locked.appending(path: "large"))
+        try FileManager.default.setAttributes([.posixPermissions: 0o300], ofItemAtPath: locked.path)
+        // Named one by one, because the folder cannot be listed.
+        try run("/usr/bin/zip", "-q", zip.path, "locked", "locked/large", in: inner)
+        let out = folder.appending(path: "out")
+        await #expect(throws: Unpack.Failure.damaged) { try await Unpack.zip(zip, to: out, maxSize: 1000) }
+        let mode = try FileManager.default.attributesOfItem(atPath: out.appending(path: "locked").path)[.posixPermissions] as? Int
+        #expect(mode == 0o300)
+        Unpack.remove(out)
+        #expect(!FileManager.default.fileExists(atPath: out.path))
+        // A link inside does not lead the removal outside.
+        let other = folder.appending(path: "other"), links = folder.appending(path: "links")
+        for made in [other, links] { try FileManager.default.createDirectory(at: made, withIntermediateDirectories: true) }
+        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: other.path)
+        try FileManager.default.createSymbolicLink(at: links.appending(path: "link"), withDestinationURL: other)
+        Unpack.remove(links)
+        #expect(!FileManager.default.fileExists(atPath: links.path))
+        #expect(try FileManager.default.attributesOfItem(atPath: other.path)[.posixPermissions] as? Int == 0o500)
+    }
+
+    @Test func countsHiddenDataAndIgnoresRulesOfTheArchive() async throws {
+        let inner = folder.appending(path: "inner"), file = inner.appending(path: "file"), zip = folder.appending(path: "hidden.zip"), out = folder.appending(path: "out")
+        defer {
+            try? run("/bin/chmod", "-R", "-N", folder.path)
+            Unpack.remove(folder)
+        }
+        try FileManager.default.createDirectory(at: inner.appending(path: "kept"), withIntermediateDirectories: true)
+        try Data("x".utf8).write(to: file)
+        try Data("x".utf8).write(to: inner.appending(path: "kept/file"))
+        try Data(count: 3_000_000).write(to: file.appending(path: "..namedfork/rsrc"))
+        try run("/bin/chmod", "+a", "everyone deny delete,delete_child,writesecurity", inner.appending(path: "kept").path)
+        try run("/usr/bin/ditto", "-c", "-k", "--rsrc", "--acl", "--sequesterRsrc", inner.path, zip.path)
+        await #expect(throws: Unpack.Failure.tooLarge) { try await Unpack.zip(zip, to: out, maxSize: 1_000_000) }
+        Unpack.remove(out)
+        #expect(!FileManager.default.fileExists(atPath: out.path))
+        // Without the limit in the way, the rules must not survive either.
+        try await Unpack.zip(zip, to: out, maxSize: 10_000_000)
+        #expect(FileManager.default.fileExists(atPath: out.appending(path: "kept/file").path))
+        Unpack.remove(out)
+        #expect(!FileManager.default.fileExists(atPath: out.path))
+    }
+
+    /// `FileManager` does not tell about files with such names.
+    @Test func countsAndRemovesWhatMacOSDoesNotShow() async throws {
+        defer { Unpack.remove(folder) }
+        let inner = folder.appending(path: "inner"), out = folder.appending(path: "out")
+        try FileManager.default.createDirectory(at: inner.appending(path: "._locked"), withIntermediateDirectories: true)
+        try Data(count: 3_000_000).write(to: inner.appending(path: "._large"))
+        try Data("x".utf8).write(to: inner.appending(path: "._locked/file"))
+        let large = folder.appending(path: "large.zip"), locked = folder.appending(path: "locked.zip")
+        try run("/usr/bin/zip", "-q", large.path, "._large", in: inner)
+        await #expect(throws: Unpack.Failure.tooLarge) { try await Unpack.zip(large, to: out, maxSize: 1_000_000) }
+        try await Unpack.zip(large, to: out, maxSize: 3_000_000)
+        try FileManager.default.setAttributes([.posixPermissions: 0o300], ofItemAtPath: inner.appending(path: "._locked").path)
+        try run("/usr/bin/zip", "-q", locked.path, "._locked", "._locked/file", in: inner)
+        await #expect(throws: Unpack.Failure.damaged) { try await Unpack.zip(locked, to: out, maxSize: 3_000_000) }
+        Unpack.remove(out)
+        #expect(!FileManager.default.fileExists(atPath: out.path))
+    }
+
     /// It once hung now and then although the tool had long been stopped, and then VNP looked for no more updates.
     @Test func alwaysComesBackAfterStopping() async throws {
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -146,16 +254,79 @@ import Testing
         #expect(count == lanes * tries)
     }
 
-    @Test func reportsWhyNothingCame() async throws {
-        let configuration = URLSessionConfiguration.ephemeral
+    @Test func readsOnlyAVersionOfItsOwnRepository() throws {
+        let good = try Release(repository: "a/b", location: "https://github.com/a/b/releases/tag/v0.6.10")
+        #expect(good.version == Version("0.6.10") && good.zip.absoluteString == "https://github.com/a/b/releases/download/v0.6.10/VNP.zip")
+        for bad in ["http://github.com/a/b/releases/tag/v0.6.0", "https://example.com/a/b/releases/tag/v0.6.0", "https://github.com.example.com/a/b/releases/tag/v0.6.0",
+                    "https://me@github.com/a/b/releases/tag/v0.6.0", "https://github.com:443/a/b/releases/tag/v0.6.0", "https://github.com/x/b/releases/tag/v0.6.0",
+                    "https://github.com/a/x/releases/tag/v0.6.0", "/a/b/releases/tag/v0.6.0", "https://github.com/a/b/releases", "https://github.com/a/b/releases/tag/",
+                    "https://github.com/a/b/releases/tag/v"] { #expect(throws: TunnelError.self, "\(bad)") { try Release(repository: "a/b", location: bad) } }
+        for bad in ["", "v0.6.0", "0.6.0/", "0.6.0/../v0.7.0", "0.6.0?a", "0.6.0#a", "0.6.0 ", "0.6.0-beta", "0.6.", ".6", "0..6", "-1.0", "+1.0", "01.0", "1.2.3.4.5", "٣.0", "99999999999999999999"] {
+            #expect(throws: TunnelError.self, "\(bad)") { try Release(repository: "a/b", location: "https://github.com/a/b/releases/tag/v" + bad) }
+        }
+    }
+
+    private func session(_ answer: @escaping FakeInternet.Answering) -> URLSession {
+        let configuration = URLSessionConfiguration.ephemeral, id = UUID().uuidString
+        FakeInternet.answers.withLock { $0[id] = answer }
         configuration.protocolClasses = [FakeInternet.self]
-        let session = URLSession(configuration: configuration)
-        func fetch(_ path: String) async throws -> Data { try await session.fetch(URLRequest(url: #require(URL(string: "https://example.com/\(path)"))), limit: 5) }
-        #expect(try await fetch("good") == Data("hello".utf8))
-        let offline = await #expect(throws: URLError.self) { try await fetch("offline") }
+        configuration.httpAdditionalHeaders = [FakeInternet.name: id]
+        return URLSession(configuration: configuration)
+    }
+
+    @Test func asksForTheNewestVersion() async throws {
+        let page = "https://github.com/a/b/releases/tag/v0.6.0"
+        func latest(_ status: Int, _ headers: [String: String]) async throws -> Release {
+            try await Release.latest(of: "a/b", in: session { request in
+                let isRight = request.url?.absoluteString == "https://github.com/a/b/releases/latest" && request.httpMethod == "HEAD" && !request.httpShouldHandleCookies
+                // Whoever goes there finds a page, not an answer.
+                return isRight ? .init(status: status, headers: headers) : .init(status: request.url?.absoluteString == page ? 200 : 400)
+            })
+        }
+        #expect(try await latest(302, ["Location": page]).version == Version("0.6.0"))
+        for status in [200, 301, 303, 307, 308, 403, 404, 429, 500] { await #expect(throws: TunnelError.self, "\(status)") { try await latest(status, ["Location": page]) } }
+        await #expect(throws: TunnelError.self) { try await latest(302, [:]) }
+        await #expect(throws: TunnelError.self) { try await latest(302, ["Location": "https://github.com/x/b/releases/tag/v0.6.0"]) }
+        await #expect(throws: URLError.self) { try await Release.latest(of: "a/b", in: session { _ in nil }) }
+    }
+
+    @Test func downloadsExactlyWhatWasAnnounced() async throws {
+        let release = try Release(repository: "a/b", location: "https://github.com/a/b/releases/tag/v0.6.0")
+        func download(_ length: String?, _ body: String = "hello", status: Int = 200) async throws -> Data {
+            try await release.download(in: session { request in
+                guard request.url == release.zip else { return .init(status: 400) }
+                return .init(status: status, headers: length.map { ["Content-Length": $0] } ?? [:], body: Data(body.utf8))
+            })
+        }
+        #expect(try await download("5") == Data("hello".utf8))
+        for length in [nil, "0", "-5", "five", String(Release.maxSize + 1)] {
+            await #expect(throws: TunnelError("The download has a wrong size."), "\(length ?? "none")") { try await download(length) }
+        }
+        await #expect(throws: TunnelError("The answer is too long.")) { try await download("4") }
+        await #expect(throws: TunnelError("The download failed.")) { try await download("6") }
+        await #expect(throws: TunnelError("GitHub did not answer.")) { try await download("5", status: 404) }
+        // GitHub keeps the files elsewhere. Only https may lead there.
+        func download(from place: String) async throws -> Data {
+            try await release.download(in: session { request in
+                request.url == release.zip ? .init(status: 302, headers: ["Location": place]) : .init(status: 200, headers: ["Content-Length": "5"], body: Data("hello".utf8))
+            })
+        }
+        #expect(try await download(from: "https://example.com/file") == Data("hello".utf8))
+        await #expect(throws: TunnelError("GitHub did not answer.")) { try await download(from: "http://example.com/file") }
+        let offline = await #expect(throws: URLError.self) { try await release.download(in: session { _ in nil }) }
         #expect(offline?.code == .notConnectedToInternet)
-        await #expect(throws: TunnelError("GitHub did not answer.")) { try await fetch("missing") }
-        await #expect(throws: TunnelError("The answer is too long.")) { try await fetch("long") }
+    }
+
+    @Test func followsOnlyWhereItMay() async throws {
+        let from = try #require(URL(string: "https://github.com/a")), session = URLSession(configuration: .ephemeral), task = session.dataTask(with: from)
+        let answer = try #require(HTTPURLResponse(url: from, statusCode: 302, httpVersion: nil, headerFields: nil))
+        func follows(_ areFollowed: Bool, _ to: String) async throws -> Bool {
+            await Redirects(areFollowed: areFollowed).urlSession(session, task: task, willPerformHTTPRedirection: answer, newRequest: URLRequest(url: try #require(URL(string: to)))) != nil
+        }
+        #expect(try await follows(true, "https://example.com/VNP.zip"))
+        #expect(try await !follows(true, "http://example.com/VNP.zip"))
+        #expect(try await !follows(true, "file:///etc/hosts"))
+        #expect(try await !follows(false, "https://example.com/VNP.zip"))
     }
 
     @Test func passesOnABrokenConnection() async {
@@ -169,17 +340,29 @@ import Testing
 
 /// Answers instead of the real network.
 private final class FakeInternet: URLProtocol {
+    struct Answer { var status: Int, headers: [String: String] = [:], body = Data() }
+    /// Nothing means that there is no internet.
+    typealias Answering = @Sendable (URLRequest) -> Answer?
+    static let name = "X-Test", answers = OSAllocatedUnfairLock<[String: Answering]>(initialState: [:])
+
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func stopLoading() {}
     override func startLoading() {
-        guard let url = request.url, url.lastPathComponent != "offline",
-              let response = HTTPURLResponse(url: url, statusCode: url.lastPathComponent == "missing" ? 404 : 200, httpVersion: nil, headerFields: nil) else {
+        let id = request.value(forHTTPHeaderField: Self.name) ?? ""
+        guard let answer = Self.answers.withLock({ $0[id] })?(request), let url = request.url,
+              let response = HTTPURLResponse(url: url, statusCode: answer.status, httpVersion: nil, headerFields: answer.headers) else {
             client?.urlProtocol(self, didFailWithError: URLError(.notConnectedToInternet))
             return
         }
+        if [301, 302, 303, 307, 308].contains(answer.status), let place = answer.headers["Location"].flatMap(URL.init) {
+            // The same question at another place. Whether it is asked there is up to the app.
+            var next = request
+            next.url = place
+            client?.urlProtocol(self, wasRedirectedTo: next, redirectResponse: response)
+        }
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-        client?.urlProtocol(self, didLoad: Data((url.lastPathComponent == "long" ? "hello!" : "hello").utf8))
+        client?.urlProtocol(self, didLoad: answer.body)
         client?.urlProtocolDidFinishLoading(self)
     }
 }
@@ -221,17 +404,28 @@ private final class FakeInternet: URLProtocol {
 private final class FakeService: NSObject, NSXPCListenerDelegate, ConfigServiceProtocol, @unchecked Sendable {
     private let lock = NSLock()
     private var noted: [String] = []
+    private var connections: [NSXPCConnection] = []
+    /// Takes every question and never answers.
+    var isSilent = false
     var calls: [String] { lock.withLock { noted } }
+    /// Hangs up, so that a client that waits for ever fails its test instead of holding up all the others.
+    func hangUp(after time: Duration) -> Task<Void, any Error> {
+        Task {
+            try await Task.sleep(for: time)
+            for connection in lock.withLock({ connections }) { connection.invalidate() }
+        }
+    }
     private func note(_ call: String) { lock.withLock { noted.append(call) } }
 
     func listener(_ listener: NSXPCListener, shouldAcceptNewConnection connection: NSXPCConnection) -> Bool {
         connection.exportedInterface = NSXPCInterface(with: ConfigServiceProtocol.self)
         connection.exportedObject = self
+        lock.withLock { connections.append(connection) }
         connection.resume()
         return true
     }
 
-    func hello(reply: @escaping @Sendable () -> Void) { note("hello"); reply() }
+    func hello(reply: @escaping @Sendable () -> Void) { note("hello"); if !isSilent { reply() } }
     func save(_ config: String, id: String, reply: @escaping @Sendable (String?) -> Void) { note("save"); reply(nil) }
     func remove(id: String, reply: @escaping @Sendable (String?) -> Void) { note("remove"); reply("It is stuck.") }
     func routesAllTraffic(id: String, reply: @escaping @Sendable (Bool, String?) -> Void) { note("routesAllTraffic"); reply(true, nil) }
@@ -245,12 +439,12 @@ private final class FakeService: NSObject, NSXPCListenerDelegate, ConfigServiceP
     private let service = FakeService(), listener = NSXPCListener.anonymous()
 
     /// The app's side, talking to the fake extension. Without `requirement` it trusts anybody.
-    private func client(_ requirement: String? = nil, app: String? = nil) throws -> ConfigClient {
+    private func client(_ requirement: String? = nil, app: String? = nil, limit: Duration = .seconds(10)) throws -> ConfigClient {
         listener.delegate = service
         if let app { listener.setConnectionCodeSigningRequirement(app) }
         listener.resume()
         let endpoint = Endpoint(listener.endpoint)
-        return try ConfigClient(requirement: requirement ?? Self.anybody()) { NSXPCConnection(listenerEndpoint: endpoint.value) }
+        return try ConfigClient(requirement: requirement ?? Self.anybody(), limit: limit) { NSXPCConnection(listenerEndpoint: endpoint.value) }
     }
 
     private struct Endpoint: @unchecked Sendable {
@@ -277,6 +471,30 @@ private final class FakeService: NSObject, NSXPCListenerDelegate, ConfigServiceP
         #expect(try await !client.remember([:], id: ""))
         await #expect(throws: TunnelError("It is stuck.")) { try await client.remove(id: "") }
         #expect(service.calls == ["save", "routesAllTraffic", "hosts", "remember", "remove"].flatMap { ["hello", $0] })
+    }
+
+    @Test(.timeLimit(.minutes(1))) func doesNotWaitForEverForAnAnswer() async throws {
+        defer { listener.invalidate() }
+        service.isSilent = true
+        let client = try client(limit: .milliseconds(100)), start = ContinuousClock.now, rescue = service.hangUp(after: .seconds(30))
+        defer { rescue.cancel() }
+        await #expect(throws: TunnelError.self) { try await client.hosts(id: "") }
+        #expect(ContinuousClock.now - start < .seconds(25))
+        // Nothing but the greeting, which may not even have arrived in time.
+        #expect(service.calls.allSatisfy { $0 == "hello" })
+    }
+
+    @Test func stopsWaitingWhenNobodyWantsTheAnswer() async throws {
+        defer { listener.invalidate() }
+        service.isSilent = true
+        let client = try client(limit: .seconds(60)), start = ContinuousClock.now, rescue = service.hangUp(after: .seconds(30))
+        defer { rescue.cancel() }
+        let question = Task { try await client.hosts(id: "") }
+        while service.calls.isEmpty, ContinuousClock.now - start < .seconds(4) { try await Task.sleep(for: .milliseconds(5)) }
+        let cancelled = ContinuousClock.now
+        question.cancel()
+        await #expect(throws: (any Error).self) { try await question.value }
+        #expect(ContinuousClock.now - cancelled < .seconds(25))
     }
 
     @Test func isRefusedByTheExtension() async throws {

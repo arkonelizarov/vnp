@@ -7,7 +7,7 @@ final class PanelWindow: NSPanel {
     var onClose: () -> Void = {}
     private var lastUsed = ProcessInfo.processInfo.systemUptime
     private var sizing: NSKeyValueObservation?
-    private var top = NSPoint.zero
+    private var icon: NSRect?
 
     init(model: AppModel) {
         super.init(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: true)
@@ -16,6 +16,8 @@ final class PanelWindow: NSPanel {
             .overlay(shape.strokeBorder(.primary.opacity(0.12), lineWidth: 0.5)))
         controller.sizingOptions = .preferredContentSize
         contentViewController = controller
+        // Never seen, but VoiceOver says it.
+        title = "VNP"
         isOpaque = false
         backgroundColor = .clear
         hasShadow = true
@@ -34,21 +36,18 @@ final class PanelWindow: NSPanel {
         Idle.mayRestart(isWindowOpen: isVisible, untouched: ProcessInfo.processInfo.systemUptime - lastUsed, isAsking: NSApp.modalWindow != nil)
     }
 
-    func open(below icon: NSRect, on screen: NSScreen) {
+    func open(under icon: NSRect?) {
         lastUsed = ProcessInfo.processInfo.systemUptime
-        let area = screen.visibleFrame, width = size.width
-        top = NSPoint(x: min(max(icon.midX - width / 2, area.minX + 8), area.maxX - width - 8), y: min(icon.minY, area.maxY) - 6)
+        self.icon = icon
         fit()
         makeKeyAndOrderFront(nil)
     }
 
-    private var size: NSSize { contentViewController?.view.fittingSize ?? .zero }
-
     /// Servers come and go. The window grows downwards: its top stays where it is.
     private func fit() {
-        let size = size
-        guard size.width > 0 else { return }
-        setFrame(NSRect(x: top.x, y: top.y - size.height, width: size.width, height: size.height), display: true)
+        guard let size = contentViewController?.view.fittingSize, size.width > 0 else { return }
+        let screens = NSScreen.screens.map { WindowPlace.Screen(frame: $0.frame, visible: $0.visibleFrame) }
+        setFrame(WindowPlace.frame(for: size, under: icon, on: screens), display: true)
         invalidateShadow()
     }
 
