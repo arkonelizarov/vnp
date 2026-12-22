@@ -133,7 +133,14 @@ import Testing
             #expect(throws: TunnelError.self) { try Update.replace(installed, with: new) }
             #expect(version(installed) == "old" && version(new) == "new")
         }
+        // A download without a plain build number of its own is not known to be newer.
         try write("1.0.0", into: installed)
+        for odd in ["", "032", "abc"] {
+            try write("1.0.1", build: odd, into: new)
+            #expect(throws: TunnelError.self, "\(odd)") { try Update.replace(installed, with: new) }
+            #expect(version(installed) == "old" && version(new) == "new")
+        }
+        try write("1.0.1", build: "32", into: new)
         try Update.replace(installed, with: new)
         #expect(version(installed) == "new")
         #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).sorted() == ["VNP.test", "locked", "new"])

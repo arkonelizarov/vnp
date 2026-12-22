@@ -15,7 +15,7 @@ settings:
     APP_GROUP: $(DEVELOPMENT_TEAM).$(VNP_BUNDLE_ID)
     # Its own name for every build: macOS may start the new extension before the old one is gone,
     # and a name still taken would leave the new one out of the app's reach.
-    SERVICE: $(APP_GROUP).network.$(CURRENT_PROJECT_VERSION)
+    SERVICE: $(APP_GROUP).network.$(MARKETING_VERSION)-$(CURRENT_PROJECT_VERSION)
 targets:
   VNPCore:
     type: library.static

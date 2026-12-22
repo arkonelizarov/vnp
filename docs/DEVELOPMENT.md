@@ -88,7 +88,7 @@ The extension reads the config by its UUID and hands it to WireGuard. Quitting t
 - The extension keeps the configs, not the keychain: it runs as root and cannot read the person's keychain.
 - WireGuard's own engine in Go and not a new one: it is proven, and cryptography is not ours to write.
 - macOS routes, blocks and reconnects (`includeAllNetworks`, on-demand rules), not VNP: this also holds while VNP is closed or has crashed.
-- The name of the XPC service has the build number in it: during an update the old extension may still hold the old name.
+- The name of the XPC service has the version and build number in it: during an update the old extension may still hold the old name. Up to 1.0.0 it had only the build number, so the version keeps the names apart now that build numbers 21 to 31 come round again.
 
 ## How it works
 
