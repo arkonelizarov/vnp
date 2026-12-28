@@ -111,7 +111,7 @@ public final class SystemTunnel {
     public func connect(insteadOf others: [SystemTunnel], client: some ConfigKeeping) async throws {
         try await prepare(client: client)
         try Task.checkCancellation()
-        for other in others where other.isAutoConnect || other.manager.isOnDemandEnabled || !other.isOff { try await other.disconnect() }
+        for other in others where other.isInUse { try await other.disconnect() }
         let end = ContinuousClock.now + .seconds(10)
         while !others.allSatisfy(\.isOff), ContinuousClock.now < end { try await Task.sleep(for: .milliseconds(50)) }
         try Task.checkCancellation()
@@ -124,6 +124,8 @@ public final class SystemTunnel {
     }
 
     public var isOff: Bool { [.disconnected, .invalid].contains(status) }
+    /// On, or macOS would turn it on.
+    var isInUse: Bool { isAutoConnect || manager.isOnDemandEnabled || !isOff }
 
     /// Why the last connection ended, if macOS knows.
     public func lastError() async -> String? {

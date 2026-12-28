@@ -22,6 +22,7 @@ VNP is a free, open-source VPN client for the Mac. It lives in the menu bar and 
 - **Auto-launch.** VNP opens when you log in.
 - **Auto-connect.** A server you turn on stays on, after drops, sleep and restarts.
 - **Auto-update.** New versions install by themselves.
+- **Claude access.** Ask Claude to turn the VPN on or off. Off until you allow it.
 
 That's all. One small window in the menu bar, and no other settings.
 
@@ -33,7 +34,30 @@ That's all. One small window in the menu bar, and no other settings.
 
 You only do this once. VNP needs a Mac with Apple silicon and macOS 14 or later.
 
-To remove VNP, right-click each server in VNP and delete it, then move VNP to the Trash. Your configs and keys go with the servers; only VNP's settings stay on the Mac.
+To remove VNP, right-click each server in VNP and delete it, then move VNP to the Trash. Your configs and keys go with the servers; only VNP's settings stay on the Mac. Turn off Claude access first, so that a VNP installed later starts without it.
+
+## Use it with Claude
+
+Claude on your Mac can turn the VPN on and off and see whether it is connected.
+
+1. In VNP, turn on **Claude access**, the robot at the bottom of the window.
+2. Connect Claude Code with this command:
+
+   ```bash
+   claude mcp add --scope user vnp -- /Applications/VNP.app/Contents/MacOS/VNP --mcp
+   ```
+
+   For the Claude app, open **Settings → Developer → Edit Config**, add this and restart Claude:
+
+   ```json
+   { "mcpServers": { "vnp": { "command": "/Applications/VNP.app/Contents/MacOS/VNP", "args": ["--mcp"] } } }
+   ```
+
+3. Start a new session and say “turn on the VPN”.
+
+Claude sees only the names of your servers and their state, and what it sees goes to the AI service it uses. It cannot see addresses or keys, nor add or delete a server. Claude can make a mistake or follow a text on some web page, so let it keep asking you before it turns the VPN off. While Claude access is on, other programs on your Mac can use it in the same way; turn it off when you do not need it.
+
+After VNP has updated itself, start a new Claude session to turn the VPN on again from there.
 
 ## Questions
 
@@ -47,7 +71,7 @@ VNP reconnects by itself. If your server carries all your internet traffic, macO
 Nothing. There is no trial, no subscription and no account.
 
 **What does it send?**
-Your VPN traffic goes to your server. VNP also asks GitHub for new versions, unless you turn auto-update off. It has no ads and no tracking. Every release passes its tests and a separate security review before it reaches you.
+Your VPN traffic goes to your server. VNP also asks GitHub for new versions, unless you turn auto-update off. If you turn on Claude access, Claude gets the names of your servers and whether they are connected. VNP has no ads and no tracking. Every release passes its tests and a separate security review before it reaches you.
 
 ---
 

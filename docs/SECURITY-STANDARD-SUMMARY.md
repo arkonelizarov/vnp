@@ -23,12 +23,14 @@ The short version. All the rules: [SECURITY-STANDARD.md](SECURITY-STANDARD.md).
 - 2.3. The key is kept where ordinary programs cannot look, and it is not shown in the window.
 - 2.4. Someone else's config file cannot run a program on your Mac. If you open one from Finder, VNP asks before it adds the server.
 - 2.5. Only the real VNP can talk to the protected part of VNP.
+- 2.6. Claude can turn the VPN on and off only after you allow it in VNP's window. It never sees keys or addresses.
 
 ## 3. What is stored
 
 - 3.1. VPN configs with their keys, in a closed system folder.
 - 3.2. Delete a server in VNP, and its key is deleted with it.
 - 3.3. The sites you open are not stored.
+- 3.4. Whether Claude has access.
 
 ## 4. Permissions
 
@@ -48,3 +50,4 @@ The short version. All the rules: [SECURITY-STANDARD.md](SECURITY-STANDARD.md).
 - 6.4. A printer and other devices on your home network can be reached around the VPN. This is on purpose.
 - 6.5. Delete servers in VNP. If you delete the profile in System Settings, the key stays on the Mac.
 - 6.6. macOS itself keeps a few things outside the VPN: joining a network, Apple push notifications, and connections to your devices nearby, such as an iPhone.
+- 6.7. While Claude access is on, other programs on your Mac can turn the VPN off in the same way, and the AI service that Claude uses sees the names of your servers.

@@ -23,6 +23,7 @@ final class AppModel: ObservableObject {
             updateStatisticsLoop()
             // It may have been changed in System Settings.
             if isPanelOpen, opensAtLogin != loginItem.isOn { opensAtLogin = loginItem.isOn }
+            if isPanelOpen, letsClaudeIn != access.isOn { letsClaudeIn = access.isOn }
         }
     }
     @Published var selectedName: String? {
@@ -55,6 +56,20 @@ final class AppModel: ObservableObject {
     @Published private var opensAtLogin = false
     private let loginItem = LoginItem(service: SMAppService.mainApp, isTemporary: Place.isTemporary(Bundle.main.bundleURL))
 
+    /// Claude may turn servers on and off. Only this switch allows it.
+    var claudeAccess: Bool {
+        get { letsClaudeIn }
+        set {
+            if notice?.server == nil { notice = nil }
+            do { try access.set(newValue) } catch {
+                notice = Notice(text: Problem.text(for: error, otherwise: "Could not change Claude access."))
+            }
+            letsClaudeIn = access.isOn
+        }
+    }
+    @Published private var letsClaudeIn = false
+    private let access: ClaudeAccess
+
     private var tunnels: [SystemTunnel] = []
     private var lastStatus: [String: NEVPNStatus] = [:]
     private lazy var requests = Requests { [weak self] in self?.publish() }
@@ -76,7 +91,8 @@ final class AppModel: ObservableObject {
     var isBusy: Bool { servers.contains { [.connecting, .disconnecting, .reasserting].contains($0.status) } }
 
     /// Connecting, adding or deleting a server, or someone at the window or a dialog: no moment to restart for an update.
-    private var isInUse: Bool { isBusy || requests.current != nil || adding > 0 || !deleting.isEmpty || isWindowInUse() }
+    private var isInUse: Bool { isBusy || requests.current != nil || adding > 0 || !deleting.isEmpty || isWindowInUse() || isClaudeSwitching }
+    private var isClaudeSwitching: Bool { Bundle.main.executableURL.map { SwitchLock($0) == nil } ?? false }
     /// Until the window is known, it counts as in use.
     var isWindowInUse: () -> Bool = { true }
     /// Every question and every file dialog closes the window, so it is opened again to show what came of it.
@@ -91,9 +107,11 @@ final class AppModel: ObservableObject {
         autoUpdate = UserDefaults.standard.object(forKey: "autoUpdate") as? Bool ?? true
         func info(_ key: String) -> String { Bundle.main.object(forInfoDictionaryKey: key) as? String ?? "" }
         client = ConfigClient(service: info("VNPService"), extensionID: extensionID, team: info("VNPTeam"))
+        access = ClaudeAccess(team: info("VNPTeam"), bundleID: Bundle.main.bundleIdentifier ?? "")
         updater = Updater(repository: info("VNPUpdateRepository"), team: info("VNPTeam"))
         do { if try !loginItem.start() { notice = Self.autoLaunchBlocked } } catch { notice = Self.autoLaunchFailed(error) }
         opensAtLogin = loginItem.isOn
+        letsClaudeIn = access.isOn
         installer.onChange = { [weak self] state in
             guard let self else { return }
             self.extensionState = state

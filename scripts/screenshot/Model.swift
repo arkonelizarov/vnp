@@ -13,6 +13,7 @@ import VNPCore
     @Published var statistics: TunnelStatistics? = !connected ? nil : TunnelStatistics(runtime: "rx_bytes=48200000\ntx_bytes=6100000\nlast_handshake_time_sec=1700000000")
     @Published var notice: Notice?
     var isPanelOpen = false
+    @Published var claudeAccess = false
     @Published var autoLaunch = true
     @Published var autoUpdate = true
     var adding = 0

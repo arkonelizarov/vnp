@@ -1,7 +1,7 @@
 import SwiftUI
 import VNPCore
 
-enum FooterItem { case add, launch, update, quit }
+enum FooterItem { case add, claude, launch, update, quit }
 
 struct PanelView: View {
     @ObservedObject var model: AppModel
@@ -97,7 +97,7 @@ struct PanelView: View {
     }
 
     private var footer: some View {
-        HStack(spacing: 16) {
+        HStack(spacing: 12) {
             Menu {
                 Button("From .conf File…") { model.importFiles() }
                 Button("From Clipboard") { model.importClipboard() }
@@ -115,6 +115,11 @@ struct PanelView: View {
             .onHover { hover(.add, $0) }
             Spacer()
                 .overlay(alignment: hovered == .add ? .leading : .trailing) { tip }
+            FooterButton(icon: model.claudeAccess ? .claudeOn : .claudeOff, isOn: model.claudeAccess, isHovered: hovered == .claude) { model.claudeAccess.toggle() }
+                .accessibilityLabel("Claude access")
+                .accessibilityValue(model.claudeAccess ? "On" : "Off")
+                .accessibilityHint("Lets Claude turn the VPN on and off")
+                .onHover { hover(.claude, $0) }
             FooterButton(icon: model.autoLaunch ? .launchOn : .launchOff, isOn: model.autoLaunch, isHovered: hovered == .launch) { model.autoLaunch.toggle() }
                 .accessibilityLabel("Auto-launch")
                 .accessibilityValue(model.autoLaunch ? "On" : "Off")
@@ -137,14 +142,15 @@ struct PanelView: View {
     /// Shown at once, unlike the system tooltip, which waits. It uses the free space next to the icons, so it covers nothing.
     @ViewBuilder private var tip: some View {
         if let tipText {
-            // A long one takes two lines, so that it does not cover the plus.
-            let isLong = tipText.count > 26
-            Text(tipText)
+            // A long one takes more lines, so that it does not cover the plus.
+            let isLong = tipText.count > 20
+            // The build number stays with its version.
+            Text(tipText.replacingOccurrences(of: " (", with: "\u{A0}("))
                 .font(.caption)
                 .fixedSize(horizontal: !isLong, vertical: true)
-                .frame(width: isLong ? 128 : nil, alignment: .leading)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 4)
+                .frame(width: isLong ? 110 : nil, alignment: .leading)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 3)
                 .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 6))
                 .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(.primary.opacity(0.12)))
                 .shadow(color: .black.opacity(0.18), radius: 4, y: 1)
@@ -156,6 +162,7 @@ struct PanelView: View {
     private var tipText: String? {
         switch hovered {
         case .add: "Add a server"
+        case .claude: "Claude access \(model.claudeAccess ? "on" : "off")"
         case .launch: "Auto-launch \(model.autoLaunch ? "on" : "off")"
         case .update where model.autoUpdate && model.updateNote != nil: model.updateNote
         case .update: "Auto-update \(model.autoUpdate ? "on" : "off"), \(version)"
