@@ -354,7 +354,8 @@ struct FakeClient: ConfigKeeping {
     var isKnown = false
     var deleted: OSAllocatedUnfairLock<[String]> = .init(initialState: [])
     /// No test asks a real name server.
-    func find(_ hosts: [String], within seconds: Double) async -> [String: String] { [:] }
+    func find(_ hosts: [String], within seconds: Double) async -> [String: String] { await meanwhile(); return [:] }
+    var meanwhile: @MainActor @Sendable () -> Void = {}
     func save(_ config: TunnelConfig, id: String) async throws { if !isWorking { throw TunnelError("The extension is not running.") } }
     func hosts(id: String) async throws -> [String] { names }
     func remember(_ addresses: [String: String], id: String) async throws -> Bool { isKnown || addresses.count == names.count }

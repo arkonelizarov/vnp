@@ -29,12 +29,13 @@ public struct SystemSwitchboard: Switchboard {
     }
 
     public func turnOn(_ name: String) async throws {
-        let before = try await load().first(where: \.isKeptOn)?.name
-        do { try await again { try await turnOnOnce(name) } } catch {
+        var turnedOff: [String] = []
+        do { try await again { try await turnOnOnce(name) { turnedOff.append($0) } } } catch {
             // It is switched on, and macOS goes on trying.
             if error as? TunnelError == .shouldBeOn { throw error }
-            // Better the server from before than none at all.
-            if let before, before != name, let tunnels = try? await load(), !tunnels.contains(where: \.isKeptOn),
+            // Better the server from before than none at all. But only what this has turned off: the person may have
+            // turned something off meanwhile too.
+            if let before = turnedOff.first, let tunnels = try? await load(), !tunnels.contains(where: \.isInUse),
                let old = tunnels.first(where: { $0.name == before }) {
                 do { try await old.connect() } catch { Problem.note(error, while: "The server from before did not come back.") }
             }
@@ -42,13 +43,13 @@ public struct SystemSwitchboard: Switchboard {
         }
     }
 
-    private func turnOnOnce(_ name: String) async throws {
+    private func turnOnOnce(_ name: String, turnedOff: (String) -> Void) async throws {
         let tunnels = try await load()
         guard let tunnel = tunnels.first(where: { $0.name == name }) else { throw TunnelError("This server is gone.") }
         let others = tunnels.filter { $0 !== tunnel }
         // Nothing to do, and doing it again could only disturb the connection.
         if tunnel.status == .connected, tunnel.isKeptOn, !others.contains(where: \.isInUse) { return }
-        try await tunnel.connect(insteadOf: others, client: client)
+        try await tunnel.connect(insteadOf: others, client: client, turnedOff: turnedOff)
     }
 
     public func turnOffAll() async throws {

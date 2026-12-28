@@ -48,7 +48,7 @@ public final class MCPServer {
         do {
             guard message["params"] == nil || message["params"] is [String: Any] else { throw Refusal.params("The params must be an object.") }
             let result = try await result(of: method, params: message["params"] as? [String: Any] ?? [:])
-            return Self.encode(["jsonrpc": "2.0", "id": id, "result": result])
+            return Self.encode(["jsonrpc": "2.0", "id": id.json, "result": result])
         } catch {
             return Self.refuse(error as? Refusal ?? Refusal(code: -32603, message: "Internal error."), id: id)
         }
@@ -147,17 +147,40 @@ public final class MCPServer {
          "inputSchema": ["type": "object", "properties": properties, "additionalProperties": false]]
     }
 
-    /// A string or a whole number. In Objective-C, `true` is a number too.
-    private static func id(_ value: Any?) -> Any? {
-        if let text = value as? String { return text }
-        guard let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(), let whole = Int(exactly: number) else { return nil }
-        return whole
+    enum ID: Hashable, Sendable {
+        case text(String), number(Int)
+        var json: Any {
+            switch self {
+            case .text(let text): text
+            case .number(let number): number
+            }
+        }
     }
 
-    private static func refuse(_ refusal: Refusal, id: Any?) -> Data? {
+    /// A string or a whole number. In Objective-C, `true` is a number too.
+    private static func id(_ value: Any?) -> ID? {
+        if let text = value as? String { return .text(text) }
+        guard let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(), let whole = Int(exactly: number) else { return nil }
+        return .number(whole)
+    }
+
+    static func id(of line: LineReader.Line) -> ID? { id(json(line)?["id"]) }
+
+    /// The request that this message takes back, if that is what it does.
+    static func takenBack(by line: LineReader.Line) -> ID? {
+        guard let message = json(line), message["method"] as? String == "notifications/cancelled" else { return nil }
+        return id((message["params"] as? [String: Any])?["requestId"])
+    }
+
+    private static func json(_ line: LineReader.Line) -> [String: Any]? {
+        guard case .text(let data) = line else { return nil }
+        return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+    }
+
+    private static func refuse(_ refusal: Refusal, id: ID?) -> Data? {
         var error: [String: Any] = ["code": refusal.code, "message": refusal.message]
         if let requested = refusal.requested { error["data"] = ["supported": [current], "requested": requested] }
-        return encode(["jsonrpc": "2.0", "id": id ?? NSNull(), "error": error])
+        return encode(["jsonrpc": "2.0", "id": id?.json ?? NSNull(), "error": error])
     }
 
     /// One line: JSON writes a line break inside a text as "\n".

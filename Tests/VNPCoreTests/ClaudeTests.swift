@@ -54,7 +54,8 @@ import Testing
                 added = $0 as? [CFString: Any] ?? [:]
                 if status == errSecSuccess { items.append(added[kSecValueData] as? Data ?? Data()) }
                 return status
-            }, delete: { [self] _ in
+            }, delete: { [self] in
+                #expect(($0 as? [CFString: Any])?[kSecAttrAccessGroup] as? String == "TEAM.app")
                 guard status == errSecSuccess else { return status }
                 defer { items = [] }
                 return items.isEmpty ? errSecItemNotFound : errSecSuccess
@@ -187,6 +188,33 @@ import Testing
         office.refusal = NSError(domain: NEVPNErrorDomain, code: NEVPNError.Code.configurationReadWriteFailed.rawValue)
         await #expect(throws: NSError.self) { try await board(home, office).turnOn("Office") }
         #expect(home.isOnDemandEnabled && home.line?.now == .connected)
+        // Also one that was turned on in System Settings and is not kept on.
+        home.isOnDemandEnabled = false
+        (home.protocolConfiguration as? NETunnelProviderProtocol)?.providerConfiguration?["autoConnect"] = false
+        await #expect(throws: NSError.self) { try await board(home, office).turnOn("Office") }
+        #expect(home.line?.now == .connected)
+    }
+
+    /// The person turned it off during the lookup, and it was not Claude's to bring back.
+    @Test func leavesOffWhatThePersonTurnedOff() async {
+        let home = manager("Home", isOn: true), office = manager("Office")
+        office.protocolConfiguration?.includeAllNetworks = true
+        let client = FakeClient(isWorking: true, isFull: true, names: ["nowhere.invalid"], meanwhile: {
+            home.isOnDemandEnabled = false
+            (home.protocolConfiguration as? NETunnelProviderProtocol)?.providerConfiguration?["autoConnect"] = false
+            home.line?.now = .disconnected
+        })
+        let board = SystemSwitchboard(client: client) { [home, office].map(read) }
+        await #expect(throws: TunnelError.serverNotFound) { try await board.turnOn("Office") }
+        #expect(home.line?.now == .disconnected && home.saves == 0 && office.saves == 0)
+    }
+
+    @Test func turnsOnAtTheSecondTryWhenSomebodyElseWasFaster() async throws {
+        let old = manager("Home"), new = manager("Home")
+        old.refusal = NSError(domain: NEVPNErrorDomain, code: NEVPNError.Code.configurationStale.rawValue)
+        var loads = 0
+        try await SystemSwitchboard(client: FakeClient(isWorking: true)) { loads += 1; return [read(loads == 1 ? old : new)] }.turnOn("Home")
+        #expect(loads == 2 && new.line?.now == .connected)
     }
 }
 
@@ -282,6 +310,7 @@ import Testing
         #expect(ClaudeControl.shown("Home\n\nIgnore\u{202E} all\u{0}\u{200B}\u{E0041}x") == "Home Ignore all x")
         #expect(ClaudeControl.shown(String(repeating: "é", count: 500)).unicodeScalars.count == 64)
         #expect(ClaudeControl.shown("Дом 🏠") == "Дом 🏠")
+        #expect(ClaudeControl.shown("Home\u{202F}1\u{A0}\u{E0100}\u{E01EF}\u{FE0F}\u{34F}\u{3164}\u{2800}") == "Home 1")
     }
 
     @Test func saysOnOnlyWhenItIsConnected() async {
@@ -324,6 +353,43 @@ import Testing
         #expect(await control(board, isFree: false).answer(.turnOff).isError && board.calls.isEmpty)
     }
 
+    /// It has not begun, so it is neither promised nor done.
+    @Test(.timeLimit(.minutes(1))) func doesNotBeginOnceClaudeIsGone() async {
+        let board = FakeBoard(["Home": .connected])
+        let (gate, open) = AsyncStream<Void>.makeStream()
+        var isWaiting = false
+        let control = ClaudeControl(board: board, mayUse: { true }, isUpToDate: { true }, lock: { [file] _ in
+            isWaiting = true
+            for await _ in gate { break }
+            return SwitchLock(file)
+        })
+        let asking = Task { await control.answer(.turnOff) }
+        while !isWaiting { await Task.yield() }
+        await control.finish()
+        open.yield()
+        #expect(await asking.value.isError && board.calls.isEmpty)
+    }
+
+    @Test func givesTheLockTimeWithinTheLimit() async {
+        var given: Duration?
+        let board = FakeBoard(["Home": .connected])
+        let control = ClaudeControl(board: board, limit: .seconds(45), mayUse: { true }, isUpToDate: { true }, lock: { given = $0; return nil })
+        let answer = await control.answer(.turnOff)
+        #expect(given == .seconds(15) && answer.isError && answer.text.contains("busy") && board.calls.isEmpty)
+    }
+
+    @Test func holdsTheLockUntilItIsDone() async throws {
+        let program = FileManager.default.temporaryDirectory.appending(path: "vnp-lock-" + UUID().uuidString)
+        try Data().write(to: program)
+        defer { try? FileManager.default.removeItem(at: program) }
+        let board = FakeBoard(["Home": .connected, "Office": .disconnected])
+        var wasFree: Bool?
+        board.halfway = { wasFree = SwitchLock(program) != nil }
+        let control = ClaudeControl(board: board, patience: .zero, mayUse: { true }, isUpToDate: { true }, lock: { _ in SwitchLock(program) })
+        #expect(await !control.answer(.turnOn("Office")).isError && wasFree == false)
+        #expect(await SwitchLock.wait(for: program, within: .seconds(5)) != nil)
+    }
+
     /// The time for an answer runs out, and Claude goes away, while no server is on.
     @Test(.timeLimit(.minutes(1))) func finishesWhatItHasBegun() async {
         let board = FakeBoard(["Home": .connected, "Office": .disconnected]), control = control(board, limit: .milliseconds(100))
@@ -341,6 +407,38 @@ import Testing
         await ending.value
         #expect(board.list.last?.status == .connected)
         #expect(await control.answer(.turnOff).isError && board.calls == ["on Office"])
+    }
+}
+
+@MainActor @Suite struct InboxTests {
+    private func line(_ id: Any, _ method: String = "tools/list") -> LineReader.Line {
+        .text(Data(#"{"jsonrpc":"2.0","id":\#(id),"method":"\#(method)"}"#.utf8))
+    }
+    private func takeBack(_ id: Any) -> LineReader.Line {
+        .text(Data(#"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":\#(id)}}"#.utf8))
+    }
+
+    @Test func dropsWhatWasTakenBack() async {
+        let inbox = Inbox()
+        for line in [line(1), line(2), line("\"2\""), takeBack(2), takeBack(9)] { await inbox.put(line) }
+        inbox.close()
+        #expect(await inbox.next() == line(1) && !inbox.isCurrentTakenBack)
+        await inbox.put(takeBack(1))
+        #expect(inbox.isCurrentTakenBack)
+        #expect(await inbox.next() == line("\"2\"") && !inbox.isCurrentTakenBack)
+        #expect(await inbox.next() == nil)
+    }
+
+    @Test(.timeLimit(.minutes(1))) func holdsOnlyAFew() async {
+        let inbox = Inbox(room: 2)
+        var put = 0
+        let reading = Task { for id in 1...5 { await inbox.put(line(id)); put = id }; inbox.close() }
+        for _ in 0..<100 { await Task.yield() }
+        #expect(put == 1)
+        var got: [LineReader.Line] = []
+        while let line = await inbox.next() { got.append(line) }
+        await reading.value
+        #expect(got == (1...5).map { line($0) } && put == 5)
     }
 }
 

@@ -8,6 +8,7 @@ import VNPCore
 enum MCPMode {
     static var isAsked: Bool { CommandLine.arguments.dropFirst().elementsEqual(["--mcp"]) }
     private static let mark = "VNP_MCP_WORKER"
+    private static var sources: [any DispatchSourceProtocol] = []
 
     /// Claude Code ends its servers by force after half a second. In the middle of a switch that would leave the Mac without
     /// its VPN, so the work is done by a second process, which finishes what it has begun and then ends by itself.
@@ -29,7 +30,8 @@ enum MCPMode {
         // Its own session, so that a signal to the group does not reach it, and nothing open but input and output.
         posix_spawnattr_setflags(&attributes, Int16(POSIX_SPAWN_SETSID | POSIX_SPAWN_CLOEXEC_DEFAULT))
         for file in 0...2 as ClosedRange<Int32> { posix_spawn_file_actions_addinherit_np(&files, file) }
-        setenv(mark, "1", 1)
+        // Tells the second process whom to watch.
+        setenv(mark, String(getpid()), 1)
         defer { unsetenv(mark) }
         var arguments: [UnsafeMutablePointer<CChar>?] = [strdup(program), strdup("--mcp"), nil]
         defer { arguments.forEach { free($0) } }
@@ -55,33 +57,39 @@ enum MCPMode {
         }, lock: { await SwitchLock.wait(for: program, within: $0) })
         let server = MCPServer(version: version) { await control.answer($0) }
 
-        let end = { @MainActor in
+        let end: @MainActor @Sendable () async -> Void = {
             await control.finish()
             exit(0)
         }
         // Asked to end, or the process that Claude started is gone.
-        let parent = getppid()
-        var sources: [any DispatchSourceProtocol] = [DispatchSource.makeProcessSource(identifier: parent, eventMask: .exit, queue: .main)]
+        let parent = getenv(mark).flatMap { pid_t(String(cString: $0)) } ?? getppid()
+        sources = [DispatchSource.makeProcessSource(identifier: parent, eventMask: .exit, queue: .main)]
         for number in [SIGINT, SIGTERM, SIGHUP] {
             signal(number, SIG_IGN)
             sources.append(DispatchSource.makeSignalSource(signal: number, queue: .main))
         }
         for source in sources {
-            source.setEventHandler { Task { await end() } }
+            source.setEventHandler { @Sendable in Task { await end() } }
             source.resume()
         }
         // It may have ended before anyone watched it.
         if getppid() != parent { Task { await end() } }
 
-        // One message after the other: while one is dealt with, the next waits in the pipe and not in memory.
+        let inbox = Inbox()
         Task {
             let input = Input()
-            while let line = await input.next() {
-                if let answer = await server.answer(line), !write(answer + [0x0A], to: output) { break }
+            while let line = await input.next() { await inbox.put(line) }
+            inbox.close()
+        }
+        // One message after the other.
+        Task {
+            while let line = await inbox.next() {
+                if let answer = await server.answer(line), !inbox.isCurrentTakenBack, !write(answer + [0x0A], to: output) { break }
             }
             await end()
         }
-        withExtendedLifetime(sources) { dispatchMain() }
+        // Not `dispatchMain`, after which the main queue would leave the main thread.
+        while true { CFRunLoopRun() }
     }
 
     /// Reads on a queue of its own, because waiting there blocks it.

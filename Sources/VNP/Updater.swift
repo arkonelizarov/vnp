@@ -22,6 +22,7 @@ final class Updater {
     }()
     private var isRunning = false
     private var clearing: Task<Void, Never>?
+    private var lock: SwitchLock?
     private var isEnabled: @MainActor () -> Bool = { false }
     private var mayRestart: @MainActor () -> Bool = { false }
     /// What the updater is doing, in a few words, or nil when there is nothing to say.
@@ -123,7 +124,13 @@ final class Updater {
     /// Swaps the app in place and opens the new copy quietly, once this one is gone. The new copy
     /// then updates the network extension.
     private func install(_ app: URL, downloadedTo folder: URL) throws {
-        try Update.replace(installed, with: app)
+        // Until this copy ends, so that Claude does not begin to switch servers while the app is replaced.
+        guard let program = Bundle.main.executableURL, let lock = SwitchLock(program) else { throw TunnelError("Claude is switching servers.") }
+        self.lock = lock
+        do { try Update.replace(installed, with: app) } catch {
+            self.lock = nil
+            throw error
+        }
         let reopen = Process()
         reopen.executableURL = URL(filePath: "/bin/sh")
         reopen.arguments = ["-c", Reopen.script(), installed.path, String(ProcessInfo.processInfo.processIdentifier), Self.quietly]

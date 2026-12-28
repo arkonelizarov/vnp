@@ -251,28 +251,48 @@ final class AppModel: ObservableObject {
     func press(_ server: Server) {
         notice = nil
         if server.whenPressed.isOn { return connect(server.name) }
-        guard let tunnel = tunnels.first(where: { $0.name == server.name }) else { return }
-        start(server.whenPressed, orSay: "Could not turn it off. Try again.") { try await tunnel.disconnect() } isDone: {
-            tunnel.isOff || tunnel.status == .disconnecting
+        start(server.whenPressed, orSay: "Could not turn it off. Try again.") { try await $0.disconnect() } isDone: {
+            $0.isOff || $0.status == .disconnecting
         }
     }
 
     private func connect(_ name: String) {
-        guard let tunnel = tunnels.first(where: { $0.name == name }) else { return }
+        guard tunnels.contains(where: { $0.name == name }) else { return }
         selectedName = name
-        let others = tunnels.filter { $0.name != name }
-        start(Server.Request(name: name, isOn: true), orSay: "Could not turn it on. Try again.") { [client] in
-            try await tunnel.connect(insteadOf: others, client: client)
-        } isDone: { !tunnel.isOff && tunnel.status != .disconnecting }
+        start(Server.Request(name: name, isOn: true), orSay: "Could not turn it on. Try again.") { [weak self, client] tunnel in
+            guard let self else { return }
+            try await tunnel.connect(insteadOf: tunnels.filter { $0.name != name }, client: client)
+        } isDone: { !$0.isOff && $0.status != .disconnecting }
     }
 
-    private func start(_ request: Server.Request, orSay failure: String, action: @escaping @MainActor () async throws -> Void,
-                       isDone: @escaping @MainActor () -> Bool) {
-        requests.start(request, action: action, isDone: isDone) { [weak self] error in
+    private func start(_ request: Server.Request, orSay failure: String, action: @escaping @MainActor (SystemTunnel) async throws -> Void,
+                       isDone: @escaping @MainActor (SystemTunnel) -> Bool) {
+        var chosen: SystemTunnel?
+        requests.start(request) { [weak self] in
+            guard let self else { return }
+            let lock = try await waitForClaude()
+            defer { withExtendedLifetime(lock) {} }
+            guard let tunnel = tunnels.first(where: { $0.name == request.name }) else { return }
+            chosen = tunnel
+            try await action(tunnel)
+        } isDone: { chosen.map(isDone) ?? true } failed: { [weak self] error in
             self?.notice = Notice(server: request.name, text: Problem.text(for: error, otherwise: failure))
             // What could not be saved must not look as if it had been.
             await self?.reload()
         }
+    }
+
+    /// If Claude is switching servers right now, its change comes first: two at once could leave both servers on. A person
+    /// never waits for long, whatever that process is doing.
+    private func waitForClaude() async throws -> SwitchLock? {
+        guard let program = Bundle.main.executableURL else { return nil }
+        if let lock = SwitchLock(program) { return lock }
+        let lock = await SwitchLock.wait(for: program, within: .seconds(15))
+        try Task.checkCancellation()
+        // Everything known from before is old now.
+        await reload()
+        try Task.checkCancellation()
+        return lock
     }
 
     func openExtensionSettings() {

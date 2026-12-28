@@ -49,10 +49,10 @@ public final class ClaudeControl {
         }
     }
 
-    /// Takes no new requests and waits for the one under way.
-    public func finish() async {
+    /// Takes no new requests and waits for what has begun, but not for ever: macOS may never answer.
+    public func finish(within limit: Duration = .seconds(120)) async {
         isEnding = true
-        _ = await work?.value
+        if let work { _ = await isDone(work, by: .now + limit) }
     }
 
     // MARK: - What it does
@@ -61,12 +61,12 @@ public final class ClaudeControl {
     private func perform(_ action: @escaping @MainActor () async -> Answer?) async -> Answer {
         let end = ContinuousClock.now + limit
         if let work, await !isDone(work, by: end) { return Self.busy }
-        guard !isEnding else { return Self.busy }
+        // Until here nothing has begun, so nothing is promised.
+        guard let lock = await lock(limit / 3), !isEnding else { return Self.busy }
+        // Waiting took a while.
+        guard mayUse() else { return Self.noAccess }
         let new = Task { () -> Answer? in
-            guard let lock = await lock(limit) else { return Self.busy }
             defer { withExtendedLifetime(lock) {} }
-            // Waiting took a while.
-            guard mayUse() else { return Self.noAccess }
             return await action()
         }
         work = new
@@ -174,8 +174,9 @@ public final class ClaudeControl {
     static func shown(_ name: String) -> String {
         let visible = name.unicodeScalars.map { scalar -> Unicode.Scalar in
             switch scalar.properties.generalCategory {
-            case .control, .format, .lineSeparator, .paragraphSeparator, .privateUse, .surrogate, .unassigned: " "
-            default: scalar
+            case .control, .format, .lineSeparator, .paragraphSeparator, .spaceSeparator, .privateUse, .surrogate, .unassigned: " "
+            // U+2800 is an empty Braille sign.
+            default: scalar.properties.isDefaultIgnorableCodePoint || scalar == "\u{2800}" ? " " : scalar
             }
         }
         var short = String.UnicodeScalarView()
