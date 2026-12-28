@@ -58,7 +58,8 @@ While its window is open, it also asks the running tunnel, through macOS, for th
 
 Claude starts `VNP --mcp` for each of its sessions and ends it with the session. That process starts a second one, which does the work: Claude
 Code ends its servers by force after half a second, and halfway through a switch no server would be on. The second one finishes what it has begun and ends
-when its input or the first one is gone. Neither starts the app's model, so they install nothing and end no other copy.
+when its input or the first one is gone. Neither starts the app's model, so they install nothing and end no other copy. With any other argument next to
+`--mcp`, VNP says so and ends.
 
 **Data.**
 

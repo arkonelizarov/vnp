@@ -1,4 +1,5 @@
 import Foundation
+import os
 import NetworkExtension
 import Testing
 @testable import VNPCore
@@ -111,6 +112,33 @@ import Testing
         #expect(await SwitchLock.wait(for: file, within: .zero) != nil)
         // The app is gone: nothing to protect, and the VPN can still be turned off.
         #expect(SwitchLock(file.appending(path: "gone")) != nil)
+    }
+
+    /// A second time could close what another thread has just opened under the same number.
+    @Test func closesItsFileOnce() throws {
+        let file = FileManager.default.temporaryDirectory.appending(path: "vnp-lock-" + UUID().uuidString)
+        try Data().write(to: file)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let closed = OSAllocatedUnfairLock(initialState: [Int32]())
+        let close: @Sendable (Int32) -> Void = { number in
+            closed.withLock { $0.append(number) }
+            Darwin.close(number)
+        }
+        var lock = SwitchLock(file, close: close)
+        #expect(lock != nil && SwitchLock(file, close: close) == nil)
+        #expect(closed.withLock(\.count) == 1)
+        lock = nil
+        #expect(closed.withLock(\.count) == 2)
+        #expect(SwitchLock(file.appending(path: "gone"), close: close) != nil)
+        #expect(closed.withLock(\.count) == 2)
+    }
+}
+
+@Suite struct MCPRequestTests {
+    @Test(arguments: [([], false, false), (["--quietly"], false, false), (["--mcp"], true, true), (["--mcp", "--quietly"], true, false),
+                      (["--quietly", "--mcp"], true, false), (["--mcp", "--mcp"], true, false), (["--mcp=1"], false, false)])
+    func neverStartsTheAppInstead(arguments: [String], isIn: Bool, isRight: Bool) {
+        #expect(MCPRequest.isIn(["VNP"] + arguments) == isIn && MCPRequest.isRight(["VNP"] + arguments) == isRight)
     }
 }
 

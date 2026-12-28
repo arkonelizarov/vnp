@@ -6,13 +6,16 @@ import VNPCore
 /// port. It never starts the app's model, which would install the extension, connect and end other copies.
 @MainActor
 enum MCPMode {
-    static var isAsked: Bool { CommandLine.arguments.dropFirst().elementsEqual(["--mcp"]) }
     private static let mark = "VNP_MCP_WORKER"
     private static var sources: [any DispatchSourceProtocol] = []
 
     /// Claude Code ends its servers by force after half a second. In the middle of a switch that would leave the Mac without
     /// its VPN, so the work is done by a second process, which finishes what it has begun and then ends by itself.
     static func run() -> Never {
+        guard MCPRequest.isRight(CommandLine.arguments) else {
+            FileHandle.standardError.write(Data("VNP: --mcp takes no other arguments.\n".utf8))
+            exit(EX_USAGE)
+        }
         if getenv(mark) == nil, let worker = startWorker() {
             var status: Int32 = 0
             while waitpid(worker, &status, 0) < 0, errno == EINTR {}
