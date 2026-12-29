@@ -20,7 +20,6 @@ final class AppModel: ObservableObject {
             guard isPanelOpen != oldValue else { return }
             // A server's notice stays until the next try; anything else has been read by now.
             if !isPanelOpen, notice?.server == nil { notice = nil }
-            if !isPanelOpen { offersClaudeHelp = false }
             updateStatisticsLoop()
             // It may have been changed in System Settings.
             if isPanelOpen, opensAtLogin != loginItem.isOn { opensAtLogin = loginItem.isOn }
@@ -65,14 +64,14 @@ final class AppModel: ObservableObject {
             do { try access.set(newValue) } catch {
                 notice = Notice(text: Problem.text(for: error, otherwise: "Could not change Claude access."))
             }
+            let was = letsClaudeIn
             letsClaudeIn = access.isOn
-            // Access alone does nothing yet: Claude does not know of VNP until the person connects it.
-            offersClaudeHelp = newValue && letsClaudeIn
+            if letsClaudeIn != was { claudeHelp.accessChanged() }
         }
     }
     @Published private var letsClaudeIn = false
-    /// The window says that Claude has to be connected, from turning access on until the help is opened or the window closes.
-    @Published private(set) var offersClaudeHelp = false
+    var offersClaudeHelp: Bool { claudeHelp.isOffered(hasAccess: letsClaudeIn) }
+    @Published private var claudeHelp = ClaudeHelp()
     private let access: ClaudeAccess
 
     private var tunnels: [SystemTunnel] = []
@@ -301,8 +300,8 @@ final class AppModel: ObservableObject {
     }
 
     func openClaudeHelp() {
-        offersClaudeHelp = false
-        NSWorkspace.shared.open(Help.claude)
+        claudeHelp.open()
+        NSWorkspace.shared.open(ClaudeHelp.page)
     }
 
     func openExtensionSettings() {

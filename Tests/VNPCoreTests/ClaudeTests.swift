@@ -134,9 +134,29 @@ import Testing
     }
 }
 
-@Suite struct HelpTests {
+@Suite struct ClaudeHelpTests {
     /// Installed copies keep it. Changing it needs the old one to go on working.
-    @Test func keepsItsAddress() { #expect(Help.claude.absoluteString == "https://superdone.co/vnp#claude") }
+    @Test func keepsItsAddress() { #expect(ClaudeHelp.page.absoluteString == "https://superdone.co/vnp#claude") }
+
+    @Test func isOfferedUntilOpened() throws {
+        let name = "vnp-help-" + UUID().uuidString, settings = try #require(UserDefaults(suiteName: name))
+        defer { settings.removePersistentDomain(forName: name) }
+        // Access was on before there was this setting.
+        var help = ClaudeHelp(settings: settings)
+        #expect(help.isOffered(hasAccess: true) && !help.isOffered(hasAccess: false))
+        help.accessChanged()
+        #expect(help.isOffered(hasAccess: true))
+        // The window was closed and VNP started again.
+        help = ClaudeHelp(settings: settings)
+        #expect(help.isOffered(hasAccess: true))
+        help.open()
+        #expect(!help.isOffered(hasAccess: true) && !ClaudeHelp(settings: settings).isOffered(hasAccess: true))
+        // Turned off and on again.
+        help.accessChanged()
+        #expect(!help.isOffered(hasAccess: false))
+        help.accessChanged()
+        #expect(help.isOffered(hasAccess: true) && ClaudeHelp(settings: settings).isOffered(hasAccess: true))
+    }
 }
 
 @Suite struct MCPRequestTests {

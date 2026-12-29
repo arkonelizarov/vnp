@@ -68,7 +68,7 @@ when its input or the first one is gone. Neither starts the app's model, so they
 | Configs with keys, `<UUID>.conf` in wg-quick format | `Configs` in the extension's container, folder 0700, files 0600, owned by root | The extension |
 | Last known addresses, `<UUID>.addresses` in JSON | The same folder | The extension |
 | VPN profiles: name, server address, UUID, whether it is on | macOS | The app, macOS |
-| The chosen server, Auto-update, whether Auto-launch was set, random numbers of configs still to be deleted | The app's settings (`UserDefaults`) | The app |
+| The chosen server, Auto-update, whether Auto-launch was set, whether the help about Claude was opened, random numbers of configs still to be deleted | The app's settings (`UserDefaults`) | The app |
 | Whether Claude has access | The keychain, in the group of VNP's signature, on this Mac only | The app writes it, `VNP --mcp` reads it before every request |
 | What went wrong. Names of servers and files are marked private | The system log | Administrators of the Mac |
 | A download while it is checked, `VNP-update-<UUID>` | The person's temporary folder, removed after every check | The app |
@@ -127,7 +127,7 @@ VNP uses the VPN support built into macOS (Network Extension) and WireGuard's ow
 `initialize`, 2025-11-25 and 2025-06-18. There are three tools: `status`, `turn_on` and `turn_off`. They answer with server names and states, never with an address or an error text of macOS.
 
 - Without Claude access every tool refuses and names no server.
-- Access alone is not enough: Claude does not know of VNP until the person connects it. So after turning access on, the window links to the instructions, `Help.claude`. Installed copies keep that address, so it must go on working.
+- Access alone is not enough: Claude does not know of VNP until the person connects it. So while access is on, the window links to the instructions, `ClaudeHelp.page`, until the person has opened them. Installed copies keep that address, so it must go on working.
 - A message may have 64 KB. Messages are dealt with one after the other. Up to 16 wait in memory, where Claude can still take them back, and the rest in the pipe.
 - A switch that has begun is finished, also when Claude stops waiting (after 45 seconds it hears that the work goes on) or goes away.
 - Whoever switches servers holds a lock on the app's program file: such a process, the window, and an update while it replaces the app. So they do not mix. The window waits no longer than 15 seconds for it.
