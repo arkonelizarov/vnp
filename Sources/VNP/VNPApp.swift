@@ -19,6 +19,8 @@ final class VNPApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var announcements = Announcements()
 
     static func main() {
+        // First of all: what follows ends other copies and connects.
+        if MCPRequest.isIn(CommandLine.arguments) { MCPMode.run() }
         // Before the model exists: it installs the extension and may connect.
         OneCopy.keep([Bundle.main.bundleIdentifier ?? ""])
         NSApplication.shared.delegate = shared

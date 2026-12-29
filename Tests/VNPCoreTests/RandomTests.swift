@@ -144,6 +144,36 @@ private struct Dice: RandomNumberGenerator {
             #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).sorted() == before, hint)
         }
     }
+
+    /// Whatever comes in is answered with one line of JSON or not at all, and only a whole request reaches the servers.
+    @Test(.timeLimit(.minutes(10))) @MainActor func understandsOrRefusesMessages() async throws {
+        var dice = Dice(state: seed)
+        let meta = #""_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}"#
+        let good = [#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{\#(meta),"name":"turn_on","arguments":{"server":"Home"}}}"#,
+                    #"{"jsonrpc":"2.0","id":"a","method":"tools/call","params":{\#(meta),"name":"turn_off"}}"#,
+                    #"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25"}}"#]
+        let pieces = ["{", "}", "[", "]", "\"", ",", ":", "null", "true", "-1", "1e999", "0.5", "\\u0000", "\\ud800", "\0", "\u{202E}", "id", "tools/call",
+                      "turn_off", "turn_on", String(repeating: "[", count: 3000), "99999999999999999999"]
+        var asked = 0
+        let server = MCPServer(version: "1.1.0") { request in
+            asked += 1
+            if case .turnOn(let name) = request { #expect(name != "") }
+            return .init(text: "Done")
+        }
+        for _ in 0..<3000 * rounds {
+            var bytes = Data(good.randomElement(using: &dice)!.utf8)
+            for _ in 0..<Int.random(in: 0...3, using: &dice) {
+                let start = Int.random(in: 0...bytes.count, using: &dice), end = min(bytes.count, start + Int.random(in: 0...6, using: &dice))
+                let new = Bool.random(using: &dice) ? Data(pieces.randomElement(using: &dice)!.utf8) : Data([UInt8.random(in: 0...255, using: &dice)])
+                bytes.replaceSubrange(start..<end, with: new)
+            }
+            guard let answer = await server.answer(.text(bytes)) else { continue }
+            #expect(!answer.contains(0x0A) && !answer.contains(0x0D), hint)
+            let json = try #require(JSONSerialization.jsonObject(with: answer) as? [String: Any], hint)
+            #expect(json["jsonrpc"] as? String == "2.0" && json["id"] != nil && (json["result"] == nil) != (json["error"] == nil), hint)
+        }
+        #expect(asked > 100 * rounds, hint)
+    }
 }
 
 func run(_ tool: String, _ arguments: String..., in folder: URL? = nil) throws {

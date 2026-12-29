@@ -1,12 +1,12 @@
 import SwiftUI
 import VNPCore
 
-enum FooterItem { case add, launch, update, quit }
+enum FooterItem { case add, claude, launch, update, quit }
 
 struct PanelView: View {
     @ObservedObject var model: AppModel
     /// The footer icon under the pointer.
-    @State var hovered: FooterItem?
+    @State var hover = Hover<FooterItem>()
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -21,6 +21,7 @@ struct PanelView: View {
             } else {
                 servers
             }
+            if model.offersClaudeHelp { claudeHelp }
             footer
         }
         .padding(14)
@@ -69,6 +70,20 @@ struct PanelView: View {
         .frame(height: 18)
     }
 
+    /// What is left to do after turning Claude access on. The window grows for it, and nothing above it moves.
+    private var claudeHelp: some View {
+        HStack(spacing: 8) {
+            Text("Now connect Claude.").font(.callout)
+            Spacer(minLength: 0)
+            Button("Show How") { model.openClaudeHelp() }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+                .accessibilityHint("Opens the instructions on superdone.co")
+        }
+        .padding(EdgeInsets(top: 6, leading: 12, bottom: 6, trailing: 6))
+        .background(Color.accentColor.opacity(0.10), in: RoundedRectangle(cornerRadius: 9))
+    }
+
     /// Traffic while connected. The server's name is already in the list, or there is only one.
     private var traffic: String? {
         guard let statistics = model.statistics, model.current?.status == .connected else { return nil }
@@ -97,7 +112,7 @@ struct PanelView: View {
     }
 
     private var footer: some View {
-        HStack(spacing: 16) {
+        HStack(spacing: 12) {
             Menu {
                 Button("From .conf File…") { model.importFiles() }
                 Button("From Clipboard") { model.importClipboard() }
@@ -112,60 +127,70 @@ struct PanelView: View {
             .fixedSize()
             // Easier to hit than it looks, without taking more room.
             .padding(EdgeInsets(top: -6.25, leading: -4, bottom: -6.25, trailing: -3))
-            .onHover { hover(.add, $0) }
+            .onHover { hover.move(.add, inside: $0) }
             Spacer()
-                .overlay(alignment: hovered == .add ? .leading : .trailing) { tip }
-            FooterButton(icon: model.autoLaunch ? .launchOn : .launchOff, isOn: model.autoLaunch, isHovered: hovered == .launch) { model.autoLaunch.toggle() }
+                .overlay(alignment: hover.item == .add ? .leading : .trailing) { tip }
+            FooterButton(icon: model.claudeAccess ? .claudeOn : .claudeOff, isOn: model.claudeAccess, isHovered: hover.item == .claude) {
+                hover.press(.claude)
+                model.claudeAccess.toggle()
+            }
+                .accessibilityLabel("Claude access")
+                .accessibilityValue(model.claudeAccess ? "On" : "Off")
+                .accessibilityHint("Lets Claude turn the VPN on and off. \(Self.whatClaudeGets)")
+                .onHover { hover.move(.claude, inside: $0) }
+            FooterButton(icon: model.autoLaunch ? .launchOn : .launchOff, isOn: model.autoLaunch, isHovered: hover.item == .launch) { model.autoLaunch.toggle() }
                 .accessibilityLabel("Auto-launch")
                 .accessibilityValue(model.autoLaunch ? "On" : "Off")
-                .onHover { hover(.launch, $0) }
-            FooterButton(icon: model.autoUpdate ? .updateOn : .updateOff, isOn: model.autoUpdate, isHovered: hovered == .update) { model.autoUpdate.toggle() }
+                .onHover { hover.move(.launch, inside: $0) }
+            FooterButton(icon: model.autoUpdate ? .updateOn : .updateOff, isOn: model.autoUpdate, isHovered: hover.item == .update) { model.autoUpdate.toggle() }
                 .accessibilityLabel("Auto-update")
                 .accessibilityValue(model.autoUpdate ? "On" : "Off")
                 .accessibilityHint([model.updateNote, "Version \(version)"].compactMap { $0 }.joined(separator: ". "))
-                .onHover { hover(.update, $0) }
-            FooterButton(icon: .quit, isHovered: hovered == .quit) { NSApp.terminate(nil) }
+                .onHover { hover.move(.update, inside: $0) }
+            FooterButton(icon: .quit, isHovered: hover.item == .quit) { NSApp.terminate(nil) }
                 .keyboardShortcut("q")
-                .onHover { hover(.quit, $0) }
+                .onHover { hover.move(.quit, inside: $0) }
                 .accessibilityLabel("Quit VNP")
         }
         .font(.system(size: 13, weight: .medium))
         // The window closes without telling where the pointer went.
-        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) { _ in hovered = nil }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) { _ in hover = Hover() }
     }
 
     /// Shown at once, unlike the system tooltip, which waits. It uses the free space next to the icons, so it covers nothing.
     @ViewBuilder private var tip: some View {
         if let tipText {
-            // A long one takes two lines, so that it does not cover the plus.
-            let isLong = tipText.count > 26
-            Text(tipText)
+            // A long one takes more lines, so that it does not cover the plus. The longest does, for as long as it is read.
+            let isLong = tipText.count > 20, isLongest = tipText.count > 40
+            // The build number stays with its version.
+            Text(tipText.replacingOccurrences(of: " (", with: "\u{A0}("))
                 .font(.caption)
                 .fixedSize(horizontal: !isLong, vertical: true)
-                .frame(width: isLong ? 128 : nil, alignment: .leading)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 4)
+                .frame(width: isLongest ? 130 : isLong ? 110 : nil, alignment: .leading)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 3)
                 .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 6))
                 .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(.primary.opacity(0.12)))
                 .shadow(color: .black.opacity(0.18), radius: 4, y: 1)
+                // Three lines are higher than the row of icons, and there is more room above it than below.
+                .offset(y: isLongest ? -6 : 0)
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
         }
     }
 
+    private static let whatClaudeGets = "Server names and status go to its AI service."
+
     private var tipText: String? {
-        switch hovered {
+        switch hover.tip {
         case .add: "Add a server"
+        case .claude: model.claudeAccess ? "Claude access on" : "Turn on Claude access. \(Self.whatClaudeGets)"
         case .launch: "Auto-launch \(model.autoLaunch ? "on" : "off")"
         case .update where model.autoUpdate && model.updateNote != nil: model.updateNote
         case .update: "Auto-update \(model.autoUpdate ? "on" : "off"), \(version)"
         case .quit: "Quit"
         case nil: nil
         }
-    }
-
-    private func hover(_ icon: FooterItem, _ inside: Bool) {
-        if inside { hovered = icon } else if hovered == icon { hovered = nil }
     }
 }
 

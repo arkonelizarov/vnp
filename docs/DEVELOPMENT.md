@@ -36,6 +36,9 @@ flowchart LR
     macOS -- "starts for each connection" --> Extension
     Extension -- WireGuard --> Server["VPN server"]
     App -- "new releases" --> GitHub
+    Claude -- "starts it, talks over stdin and stdout" --> Mode["VNP --mcp<br>the person's own rights"]
+    Mode -- "VPN profiles, on and off" --> macOS
+    Mode -- "routes and server names, over XPC" --> Extension
 ```
 
 **Parts.** The app and the extension know the core, and the core knows neither. WireGuard's Swift side uses the core too, to pick the right tunnel interface.
@@ -43,6 +46,7 @@ flowchart LR
 | Part | What it does |
 | --- | --- |
 | `Sources/VNP` | The icon, the window, installing the extension and updates |
+| `Sources/VNP/MCPMode.swift` | The same program without an icon or a window, for Claude |
 | `Sources/VNPTunnel` | The extension: keeps the configs and runs the tunnel |
 | `Sources/VNPCore` | Everything that can be decided and tested without a window: configs, profiles, checks of a download |
 | `Vendor/WireGuard` | WireGuard's engine in Go and its Swift side. Only the extension uses it |
@@ -52,6 +56,11 @@ for the next connection if it ends. On-demand rules of the profile then reconnec
 extension for five things only: save or delete a config, whether it carries all traffic, its server names, and to remember their addresses.
 While its window is open, it also asks the running tunnel, through macOS, for the amount of traffic and the last handshake.
 
+Claude starts `VNP --mcp` for each of its sessions and ends it with the session. That process starts a second one, which does the work: Claude
+Code ends its servers by force after half a second, and halfway through a switch no server would be on. The second one finishes what it has begun and ends
+when its input or the first one is gone. Neither starts the app's model, so they install nothing and end no other copy. With any other argument next to
+`--mcp`, VNP says so and ends.
+
 **Data.**
 
 | What | Where | Who reads it |
@@ -59,7 +68,8 @@ While its window is open, it also asks the running tunnel, through macOS, for th
 | Configs with keys, `<UUID>.conf` in wg-quick format | `Configs` in the extension's container, folder 0700, files 0600, owned by root | The extension |
 | Last known addresses, `<UUID>.addresses` in JSON | The same folder | The extension |
 | VPN profiles: name, server address, UUID, whether it is on | macOS | The app, macOS |
-| The chosen server, Auto-update, whether Auto-launch was set, random numbers of configs still to be deleted | The app's settings (`UserDefaults`) | The app |
+| The chosen server, Auto-update, whether Auto-launch was set, whether the help about Claude was opened, random numbers of configs still to be deleted | The app's settings (`UserDefaults`) | The app |
+| Whether Claude has access | The keychain, in the group of VNP's signature, on this Mac only | The app writes it, `VNP --mcp` reads it before every request |
 | What went wrong. Names of servers and files are marked private | The system log | Administrators of the Mac |
 | A download while it is checked, `VNP-update-<UUID>` | The person's temporary folder, removed after every check | The app |
 
@@ -78,6 +88,7 @@ The extension reads the config by its UUID and hands it to WireGuard. Quitting t
 | --- | --- |
 | A config: a file, the clipboard or the app's call to the extension | `TunnelConfig.swift`, on both sides |
 | Another program that calls the extension or poses as it | `ConfigClient.requirement` in `ConfigService.swift`: macOS checks the signature on both sides, and the app sends only an empty greeting before the first signed answer |
+| Messages from Claude, or another program that starts `VNP --mcp` | `LineReader.swift` for the length, `MCPServer.swift` for the form, `ClaudeControl.swift` for the permission and the server's name |
 | GitHub's answer | `Release.swift` |
 | The download | `Unpack.swift`, then `Signature.swift` and the version, twice |
 | Answers to name lookups | `ConfigStore.remember`: only real addresses of this config's own names |
@@ -88,6 +99,8 @@ The extension reads the config by its UUID and hands it to WireGuard. Quitting t
 - The extension keeps the configs, not the keychain: it runs as root and cannot read the person's keychain.
 - WireGuard's own engine in Go and not a new one: it is proven, and cryptography is not ours to write.
 - macOS routes, blocks and reconnects (`includeAllNetworks`, on-demand rules), not VNP: this also holds while VNP is closed or has crashed.
+- Claude talks to a process that it starts itself, over standard input and output, and not to a port or the running app: nothing listens, and macOS stays the only place that knows which server is on. The app learns of changes from macOS.
+- Claude's permission is in the keychain and not in the settings: any program could change those, but writing to VNP's keychain group takes VNP's signature.
 - The name of the XPC service has the version and build number in it: during an update the old extension may still hold the old name. Up to 1.0.0 it had only the build number, so the version keeps the names apart now that build numbers 21 to 31 come round again.
 
 ## How it works
@@ -108,13 +121,26 @@ VNP uses the VPN support built into macOS (Network Extension) and WireGuard's ow
 - A config opened with VNP from Finder is added only after a question. One chosen in VNP itself is added at once.
 - AmneziaWG configs are not supported.
 
+## Claude
+
+`VNP --mcp` speaks the [Model Context Protocol](https://modelcontextprotocol.io) over standard input and output, one JSON message per line, version 2026-07-28 and, with
+`initialize`, 2025-11-25 and 2025-06-18. There are three tools: `status`, `turn_on` and `turn_off`. They answer with server names and states, never with an address or an error text of macOS.
+
+- Without Claude access every tool refuses and names no server.
+- Access alone is not enough: Claude does not know of VNP until the person connects it. So while access is on, the window links to the instructions, `ClaudeHelp.page`, until the person has opened them. Installed copies keep that address, so it must go on working.
+- A message may have 64 KB. Messages are dealt with one after the other. Up to 16 wait in memory, where Claude can still take them back, and the rest in the pipe.
+- A switch that has begun is finished, also when Claude stops waiting (after 45 seconds it hears that the work goes on) or goes away.
+- Whoever switches servers holds a lock on the app's program file: such a process, the window, and an update while it replaces the app. So they do not mix. The window waits no longer than 15 seconds for it.
+- After an update an old process still answers `status` and `turn_off`, but not `turn_on`: the extension may refuse it, and the protection of a server could then not be checked.
+- If a server cannot be turned on after VNP turned another one off for it, that one is turned on again.
+
 ## Updates
 
 A minute after it opens, then every hour, and whenever auto-update is turned on, VNP asks GitHub for the latest release of
 `VNP_UPDATE_REPOSITORY`. If it is newer, VNP downloads `VNP.zip`, unpacks it within limits of size and time and checks that it holds nothing but the app, and that the app is signed by the same team's
 Developer ID, notarized by Apple, has the promised version and a higher build number than the installed copy. Anything else is ignored. VNP then waits until nothing is
 connecting and its window is closed or has not been touched for five minutes, checks the download again, looks that no newer copy was installed meanwhile, swaps itself in
-place, reopens without a window and makes sure that the new copy runs.
+place, reopens without a window and makes sure that the new copy runs. A process for Claude does not count as one, although it has the same name.
 
 ## Releases
 

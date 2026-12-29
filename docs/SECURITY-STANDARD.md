@@ -50,6 +50,13 @@ The rules VNP is built and reviewed by. Short version: [SECURITY-STANDARD-SUMMAR
 - 3.13. Both sides of the XPC connection check each other's signature. Until the first answer with the right signature, the app sends only an empty greeting.
 - 3.14. A server is named only by a UUID. The extension accepts no paths and no commands.
 
+### Claude
+
+- 3.17. Claude has no access until the person turns it on in the window. The permission is in the keychain, where only VNP's signature can write it, and is read before every request. If it cannot be read, the answer is no.
+- 3.18. Claude can see server names and states and turn servers on and off. It gets no address, no key and no error text of macOS, and cannot add, change or delete a server.
+- 3.19. VNP opens no port for it: Claude starts the process itself and talks over standard input and output. The length and form of every message are checked.
+- 3.20. A switch that has begun is finished, even if Claude goes away.
+
 ### WireGuard engine
 
 - 3.15. `Vendor` matches the original, and the differences are described.
@@ -65,6 +72,7 @@ The rules VNP is built and reviewed by. Short version: [SECURITY-STANDARD-SUMMAR
 - 5.1. Configs with keys, by the extension.
 - 5.2. The server addresses that were found, by the extension.
 - 5.3. The chosen server, the switches and the random numbers of configs still to be deleted, in the settings.
+- 5.4. Whether Claude has access, in the keychain.
 
 ## 6. Network connections beyond the common ones
 
@@ -80,6 +88,9 @@ The rules VNP is built and reviewed by. Short version: [SECURITY-STANDARD-SUMMAR
 - 7.5. If a profile is deleted in System Settings and not in VNP, the extension still has its key. VNP does not erase it by itself: macOS sometimes answers with an empty list, and then all keys would be lost.
 - 7.6. macOS itself keeps a few things outside any VPN: what it needs to join a network, Apple push notifications, and connections to devices nearby, such as an iPhone.
 
+- 7.7. While Claude access is on, any program of the same person can turn the VPN on and off in the same way, and Claude itself can make a mistake or follow a text it has read.
+- 7.8. The AI service that Claude uses gets the server names and states.
+
 ## 8. Checklist
 
 - [ ] 8.1. Drop, sleep, network change and switching servers: no traffic, IPv6 or DNS goes around the VPN.
@@ -87,3 +98,4 @@ The rules VNP is built and reviewed by. Short version: [SECURITY-STANDARD-SUMMAR
 - [ ] 8.3. After a server is deleted, neither its key nor its profile is left.
 - [ ] 8.4. XPC refuses another signature.
 - [ ] 8.5. The engine is built anew, and `Vendor` is compared with the original.
+- [ ] 8.6. Without Claude access, `VNP --mcp` tells and changes nothing.

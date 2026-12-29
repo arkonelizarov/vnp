@@ -312,8 +312,18 @@ func conf(interface: String = "", peer: String = "", endpoint: String = "vpn.exa
     }
 }
 
+final class FakeConnection: NEVPNConnection, @unchecked Sendable {
+    nonisolated(unsafe) var now = NEVPNStatus.disconnected
+    override var status: NEVPNStatus { now }
+    override func startVPNTunnel() throws { now = .connected }
+    override func stopVPNTunnel() { now = .disconnected }
+}
+
 /// Never reaches macOS: it only notes what would have been done to the profile.
-private final class FakeManager: NETunnelProviderManager, @unchecked Sendable {
+final class FakeManager: NETunnelProviderManager, @unchecked Sendable {
+    /// Set to have a connection that starts and stops at once.
+    nonisolated(unsafe) var line: FakeConnection?
+    override var connection: NEVPNConnection { line ?? super.connection }
     nonisolated(unsafe) var isRemoved = false
     nonisolated(unsafe) var saves = 0
     nonisolated(unsafe) var refusal: (any Error)?
@@ -336,7 +346,7 @@ private final class FakeManager: NETunnelProviderManager, @unchecked Sendable {
     }
 }
 
-private struct FakeClient: ConfigKeeping {
+struct FakeClient: ConfigKeeping {
     let isWorking: Bool
     var isFull = false
     var names: [String] = []
@@ -344,7 +354,8 @@ private struct FakeClient: ConfigKeeping {
     var isKnown = false
     var deleted: OSAllocatedUnfairLock<[String]> = .init(initialState: [])
     /// No test asks a real name server.
-    func find(_ hosts: [String], within seconds: Double) async -> [String: String] { [:] }
+    func find(_ hosts: [String], within seconds: Double) async -> [String: String] { await meanwhile(); return [:] }
+    var meanwhile: @MainActor @Sendable () -> Void = {}
     func save(_ config: TunnelConfig, id: String) async throws { if !isWorking { throw TunnelError("The extension is not running.") } }
     func hosts(id: String) async throws -> [String] { names }
     func remember(_ addresses: [String: String], id: String) async throws -> Bool { isKnown || addresses.count == names.count }
@@ -815,6 +826,21 @@ private final class FakeDefaults: UserDefaults, @unchecked Sendable {
         try shell.run()
         try end(of: shell)
         return (shell.terminationStatus, try String(contentsOf: calls, encoding: .utf8).split(separator: "\n").map(String.init))
+    }
+
+    /// The process that Claude talks to has the same name, and is not the app.
+    @Test(arguments: [
+        (["VNP /Applications/VNP.app/Contents/MacOS/VNP --quietly"], true), (["VNP /Applications/VNP.app/Contents/MacOS/VNP"], true),
+        (["VNP /Applications/VNP.app/Contents/MacOS/VNP --mcp"], false), ([], false), (["zsh vim VNP", "VNPHelper /VNP"], false),
+        (["VNP /Applications/VNP.app/Contents/MacOS/VNP --mcp", "VNP /Applications/VNP.app/Contents/MacOS/VNP --quietly"], true),
+    ])
+    func tellsTheAppFromItsProcessForClaude(lines: [String], isThere: Bool) throws {
+        let shell = Process(), list = lines.map { "echo '\($0)'" }.joined(separator: "; ")
+        shell.executableURL = URL(filePath: "/bin/sh")
+        shell.arguments = ["-c", Reopen.isRunning(list: "{ :; \(list.isEmpty ? ":" : list); }")]
+        try shell.run()
+        try end(of: shell)
+        #expect((shell.terminationStatus == 0) == isThere)
     }
 
     @Test func opensTheNewCopyAgainIfNothingStarted() throws {

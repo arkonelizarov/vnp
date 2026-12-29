@@ -107,11 +107,14 @@ public final class SystemTunnel {
 
     /// Turns this server on in place of the others. macOS would keep a server that carries only
     /// some addresses on next to the new one, so each is turned off first. Cancelling leaves
-    /// the new server off, and during the lookup also the others as they were.
-    public func connect(insteadOf others: [SystemTunnel], client: some ConfigKeeping) async throws {
+    /// the new server off, and during the lookup also the others as they were. `turnedOff` hears of each that was on.
+    public func connect(insteadOf others: [SystemTunnel], client: some ConfigKeeping, turnedOff: (String) -> Void = { _ in }) async throws {
         try await prepare(client: client)
         try Task.checkCancellation()
-        for other in others where other.isAutoConnect || other.manager.isOnDemandEnabled || !other.isOff { try await other.disconnect() }
+        for other in others where other.isInUse {
+            try await other.disconnect()
+            turnedOff(other.name)
+        }
         let end = ContinuousClock.now + .seconds(10)
         while !others.allSatisfy(\.isOff), ContinuousClock.now < end { try await Task.sleep(for: .milliseconds(50)) }
         try Task.checkCancellation()
@@ -124,6 +127,8 @@ public final class SystemTunnel {
     }
 
     public var isOff: Bool { [.disconnected, .invalid].contains(status) }
+    /// On, or macOS would turn it on.
+    var isInUse: Bool { isAutoConnect || manager.isOnDemandEnabled || !isOff }
 
     /// Why the last connection ended, if macOS knows.
     public func lastError() async -> String? {

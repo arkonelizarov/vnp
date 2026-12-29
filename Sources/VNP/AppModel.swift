@@ -23,6 +23,7 @@ final class AppModel: ObservableObject {
             updateStatisticsLoop()
             // It may have been changed in System Settings.
             if isPanelOpen, opensAtLogin != loginItem.isOn { opensAtLogin = loginItem.isOn }
+            if isPanelOpen, letsClaudeIn != access.isOn { letsClaudeIn = access.isOn }
         }
     }
     @Published var selectedName: String? {
@@ -55,6 +56,24 @@ final class AppModel: ObservableObject {
     @Published private var opensAtLogin = false
     private let loginItem = LoginItem(service: SMAppService.mainApp, isTemporary: Place.isTemporary(Bundle.main.bundleURL))
 
+    /// Claude may turn servers on and off. Only this switch allows it.
+    var claudeAccess: Bool {
+        get { letsClaudeIn }
+        set {
+            if notice?.server == nil { notice = nil }
+            do { try access.set(newValue) } catch {
+                notice = Notice(text: Problem.text(for: error, otherwise: "Could not change Claude access."))
+            }
+            let was = letsClaudeIn
+            letsClaudeIn = access.isOn
+            if letsClaudeIn != was { claudeHelp.accessChanged() }
+        }
+    }
+    @Published private var letsClaudeIn = false
+    var offersClaudeHelp: Bool { claudeHelp.isOffered(hasAccess: letsClaudeIn) }
+    @Published private var claudeHelp = ClaudeHelp()
+    private let access: ClaudeAccess
+
     private var tunnels: [SystemTunnel] = []
     private var lastStatus: [String: NEVPNStatus] = [:]
     private lazy var requests = Requests { [weak self] in self?.publish() }
@@ -76,7 +95,8 @@ final class AppModel: ObservableObject {
     var isBusy: Bool { servers.contains { [.connecting, .disconnecting, .reasserting].contains($0.status) } }
 
     /// Connecting, adding or deleting a server, or someone at the window or a dialog: no moment to restart for an update.
-    private var isInUse: Bool { isBusy || requests.current != nil || adding > 0 || !deleting.isEmpty || isWindowInUse() }
+    private var isInUse: Bool { isBusy || requests.current != nil || adding > 0 || !deleting.isEmpty || isWindowInUse() || isClaudeSwitching }
+    private var isClaudeSwitching: Bool { Bundle.main.executableURL.map { SwitchLock($0) == nil } ?? false }
     /// Until the window is known, it counts as in use.
     var isWindowInUse: () -> Bool = { true }
     /// Every question and every file dialog closes the window, so it is opened again to show what came of it.
@@ -91,9 +111,11 @@ final class AppModel: ObservableObject {
         autoUpdate = UserDefaults.standard.object(forKey: "autoUpdate") as? Bool ?? true
         func info(_ key: String) -> String { Bundle.main.object(forInfoDictionaryKey: key) as? String ?? "" }
         client = ConfigClient(service: info("VNPService"), extensionID: extensionID, team: info("VNPTeam"))
+        access = ClaudeAccess(team: info("VNPTeam"), bundleID: Bundle.main.bundleIdentifier ?? "")
         updater = Updater(repository: info("VNPUpdateRepository"), team: info("VNPTeam"))
         do { if try !loginItem.start() { notice = Self.autoLaunchBlocked } } catch { notice = Self.autoLaunchFailed(error) }
         opensAtLogin = loginItem.isOn
+        letsClaudeIn = access.isOn
         installer.onChange = { [weak self] state in
             guard let self else { return }
             self.extensionState = state
@@ -233,28 +255,53 @@ final class AppModel: ObservableObject {
     func press(_ server: Server) {
         notice = nil
         if server.whenPressed.isOn { return connect(server.name) }
-        guard let tunnel = tunnels.first(where: { $0.name == server.name }) else { return }
-        start(server.whenPressed, orSay: "Could not turn it off. Try again.") { try await tunnel.disconnect() } isDone: {
-            tunnel.isOff || tunnel.status == .disconnecting
+        start(server.whenPressed, orSay: "Could not turn it off. Try again.") { try await $0.disconnect() } isDone: {
+            $0.isOff || $0.status == .disconnecting
         }
     }
 
     private func connect(_ name: String) {
-        guard let tunnel = tunnels.first(where: { $0.name == name }) else { return }
+        guard tunnels.contains(where: { $0.name == name }) else { return }
         selectedName = name
-        let others = tunnels.filter { $0.name != name }
-        start(Server.Request(name: name, isOn: true), orSay: "Could not turn it on. Try again.") { [client] in
-            try await tunnel.connect(insteadOf: others, client: client)
-        } isDone: { !tunnel.isOff && tunnel.status != .disconnecting }
+        start(Server.Request(name: name, isOn: true), orSay: "Could not turn it on. Try again.") { [weak self, client] tunnel in
+            guard let self else { return }
+            try await tunnel.connect(insteadOf: tunnels.filter { $0.name != name }, client: client)
+        } isDone: { !$0.isOff && $0.status != .disconnecting }
     }
 
-    private func start(_ request: Server.Request, orSay failure: String, action: @escaping @MainActor () async throws -> Void,
-                       isDone: @escaping @MainActor () -> Bool) {
-        requests.start(request, action: action, isDone: isDone) { [weak self] error in
+    private func start(_ request: Server.Request, orSay failure: String, action: @escaping @MainActor (SystemTunnel) async throws -> Void,
+                       isDone: @escaping @MainActor (SystemTunnel) -> Bool) {
+        var chosen: SystemTunnel?
+        requests.start(request) { [weak self] in
+            guard let self else { return }
+            let lock = try await waitForClaude()
+            defer { withExtendedLifetime(lock) {} }
+            guard let tunnel = tunnels.first(where: { $0.name == request.name }) else { return }
+            chosen = tunnel
+            try await action(tunnel)
+        } isDone: { chosen.map(isDone) ?? true } failed: { [weak self] error in
             self?.notice = Notice(server: request.name, text: Problem.text(for: error, otherwise: failure))
             // What could not be saved must not look as if it had been.
             await self?.reload()
         }
+    }
+
+    /// If Claude is switching servers right now, its change comes first: two at once could leave both servers on. A person
+    /// never waits for long, whatever that process is doing.
+    private func waitForClaude() async throws -> SwitchLock? {
+        guard let program = Bundle.main.executableURL else { return nil }
+        if let lock = SwitchLock(program) { return lock }
+        let lock = await SwitchLock.wait(for: program, within: .seconds(15))
+        try Task.checkCancellation()
+        // Everything known from before is old now.
+        await reload()
+        try Task.checkCancellation()
+        return lock
+    }
+
+    func openClaudeHelp() {
+        claudeHelp.open()
+        NSWorkspace.shared.open(ClaudeHelp.page)
     }
 
     func openExtensionSettings() {
