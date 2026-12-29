@@ -38,26 +38,23 @@ To remove VNP, right-click each server in VNP and delete it, then move VNP to th
 
 ## Use it with Claude
 
-Claude on your Mac can turn the VPN on and off and see whether it is connected.
+Claude Code can turn the VPN on and off and see whether it is connected.
 
-1. In VNP, turn on **Claude access**, the robot at the bottom of the window. **Show How** then opens [these steps on the site](https://superdone.co/vnp#claude).
-2. Connect Claude Code with this command:
+1. In VNP, turn on **Claude access**, the robot at the bottom of the window.
+2. Run this command in Terminal:
 
    ```bash
    claude mcp add --scope user vnp -- /Applications/VNP.app/Contents/MacOS/VNP --mcp
    ```
 
-   For the Claude app, open **Settings → Desktop app → Extensions → Edit config**, add this next to what is already there, then quit Claude with ⌘Q and open it again:
+3. Start a new Claude Code session and just ask:
+   - “Turn on the VPN.”
+   - “Is the VPN on?”
+   - “Turn off the VPN.”
 
-   ```json
-   { "mcpServers": { "vnp": { "command": "/Applications/VNP.app/Contents/MacOS/VNP", "args": ["--mcp"] } } }
-   ```
+The names of your servers and whether they are connected go to Claude's AI service. Addresses and keys do not. Claude can make a mistake, so let it ask you before it turns the VPN off. While Claude access is on, other programs on your Mac can use it too; click the robot again to turn it off.
 
-3. Start a new session and say “turn on the VPN”.
-
-Claude sees only the names of your servers and their state, and what it sees goes to the AI service it uses. It cannot see addresses or keys, nor add or delete a server. Claude can make a mistake or follow a text on some web page, so let it keep asking you before it turns the VPN off. While Claude access is on, other programs on your Mac can use it in the same way; turn it off when you do not need it.
-
-After VNP has updated itself, connect it again to turn the VPN on from Claude: in the Claude app, quit with ⌘Q and open it again; in Claude Code, start a new session or use `/mcp`.
+The same steps are [on the site](https://superdone.co/vnp#claude).
 
 ## Questions
 
