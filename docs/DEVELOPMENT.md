@@ -127,6 +127,7 @@ VNP uses the VPN support built into macOS (Network Extension) and WireGuard's ow
 `initialize`, 2025-11-25 and 2025-06-18. There are three tools: `status`, `turn_on` and `turn_off`. They answer with server names and states, never with an address or an error text of macOS.
 
 - Without Claude access every tool refuses and names no server.
+- Access alone is not enough: Claude does not know of VNP until the person connects it. So after turning access on, the window links to the instructions, `Help.claude`. Installed copies keep that address, so it must go on working.
 - A message may have 64 KB. Messages are dealt with one after the other. Up to 16 wait in memory, where Claude can still take them back, and the rest in the pipe.
 - A switch that has begun is finished, also when Claude stops waiting (after 45 seconds it hears that the work goes on) or goes away.
 - Whoever switches servers holds a lock on the app's program file: such a process, the window, and an update while it replaces the app. So they do not mix. The window waits no longer than 15 seconds for it.

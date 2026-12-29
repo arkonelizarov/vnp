@@ -40,7 +40,7 @@ To remove VNP, right-click each server in VNP and delete it, then move VNP to th
 
 Claude on your Mac can turn the VPN on and off and see whether it is connected.
 
-1. In VNP, turn on **Claude access**, the robot at the bottom of the window.
+1. In VNP, turn on **Claude access**, the robot at the bottom of the window. **Show How** then opens [these steps on the site](https://superdone.co/vnp#claude).
 2. Connect Claude Code with this command:
 
    ```bash

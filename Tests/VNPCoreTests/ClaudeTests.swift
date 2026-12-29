@@ -134,6 +134,11 @@ import Testing
     }
 }
 
+@Suite struct HelpTests {
+    /// Installed copies keep it. Changing it needs the old one to go on working.
+    @Test func keepsItsAddress() { #expect(Help.claude.absoluteString == "https://superdone.co/vnp#claude") }
+}
+
 @Suite struct MCPRequestTests {
     @Test(arguments: [([], false, false), (["--quietly"], false, false), (["--mcp"], true, true), (["--mcp", "--quietly"], true, false),
                       (["--quietly", "--mcp"], true, false), (["--mcp", "--mcp"], true, false), (["--mcp=1"], false, false)])

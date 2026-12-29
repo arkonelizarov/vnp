@@ -41,6 +41,8 @@ struct PanelView: View {
                 }
             } else if !model.servers.isEmpty, model.extensionState == .needsApproval {
                 approval
+            } else if model.offersClaudeHelp {
+                line("Now connect Claude to VNP", button: "Show How", hint: "Opens the instructions on superdone.co") { model.openClaudeHelp() }
             } else {
                 HStack(alignment: .firstTextBaseline) {
                     Text(model.title).font(.headline)
@@ -59,12 +61,17 @@ struct PanelView: View {
     }
 
     private var approval: some View {
+        line(AppModel.approval, button: "Open", hint: "Opens Login Items & Extensions. VNP is under Network Extensions.") { model.openExtensionSettings() }
+    }
+
+    /// Something to do, with the button for it.
+    private func line(_ text: String, button: String, hint: String, action: @escaping () -> Void) -> some View {
         HStack(spacing: 6) {
-            Text(AppModel.approval).font(.callout).foregroundStyle(.secondary)
+            Text(text).font(.callout).foregroundStyle(.secondary)
             Spacer(minLength: 4)
-            Button("Open") { model.openExtensionSettings() }
+            Button(button, action: action)
                 .controlSize(.small)
-                .accessibilityHint("Opens Login Items & Extensions. VNP is under Network Extensions.")
+                .accessibilityHint(hint)
         }
         .frame(height: 18)
     }

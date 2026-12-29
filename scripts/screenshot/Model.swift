@@ -14,6 +14,8 @@ import VNPCore
     @Published var notice: Notice?
     var isPanelOpen = false
     @Published var claudeAccess = false
+    @Published var offersClaudeHelp = false
+    func openClaudeHelp() {}
     @Published var autoLaunch = true
     @Published var autoUpdate = true
     var adding = 0
