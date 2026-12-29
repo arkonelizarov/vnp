@@ -57,7 +57,7 @@ Claude on your Mac can turn the VPN on and off and see whether it is connected.
 
 Claude sees only the names of your servers and their state, and what it sees goes to the AI service it uses. It cannot see addresses or keys, nor add or delete a server. Claude can make a mistake or follow a text on some web page, so let it keep asking you before it turns the VPN off. While Claude access is on, other programs on your Mac can use it in the same way; turn it off when you do not need it.
 
-After VNP has updated itself, start a new Claude session to turn the VPN on again from there.
+After VNP has updated itself, connect it again to turn the VPN on from Claude: in the Claude app, quit with ⌘Q and open it again; in Claude Code, start a new session or use `/mcp`.
 
 ## Questions
 
