@@ -47,7 +47,7 @@ Claude on your Mac can turn the VPN on and off and see whether it is connected.
    claude mcp add --scope user vnp -- /Applications/VNP.app/Contents/MacOS/VNP --mcp
    ```
 
-   For the Claude app, open **Settings → Developer → Edit Config**, add this and restart Claude:
+   For the Claude app, open **Settings → Desktop app → Extensions → Edit config**, add this next to what is already there, then quit Claude with ⌘Q and open it again:
 
    ```json
    { "mcpServers": { "vnp": { "command": "/Applications/VNP.app/Contents/MacOS/VNP", "args": ["--mcp"] } } }
