@@ -21,6 +21,7 @@ struct PanelView: View {
             } else {
                 servers
             }
+            if model.offersClaudeHelp { claudeHelp }
             footer
         }
         .padding(14)
@@ -41,8 +42,6 @@ struct PanelView: View {
                 }
             } else if !model.servers.isEmpty, model.extensionState == .needsApproval {
                 approval
-            } else if model.offersClaudeHelp {
-                line("Now connect Claude to VNP", button: "Show How", hint: "Opens the instructions on superdone.co") { model.openClaudeHelp() }
             } else {
                 HStack(alignment: .firstTextBaseline) {
                     Text(model.title).font(.headline)
@@ -61,19 +60,28 @@ struct PanelView: View {
     }
 
     private var approval: some View {
-        line(AppModel.approval, button: "Open", hint: "Opens Login Items & Extensions. VNP is under Network Extensions.") { model.openExtensionSettings() }
-    }
-
-    /// Something to do, with the button for it.
-    private func line(_ text: String, button: String, hint: String, action: @escaping () -> Void) -> some View {
         HStack(spacing: 6) {
-            Text(text).font(.callout).foregroundStyle(.secondary)
+            Text(AppModel.approval).font(.callout).foregroundStyle(.secondary)
             Spacer(minLength: 4)
-            Button(button, action: action)
+            Button("Open") { model.openExtensionSettings() }
                 .controlSize(.small)
-                .accessibilityHint(hint)
+                .accessibilityHint("Opens Login Items & Extensions. VNP is under Network Extensions.")
         }
         .frame(height: 18)
+    }
+
+    /// What is left to do after turning Claude access on. The window grows for it, and nothing above it moves.
+    private var claudeHelp: some View {
+        HStack(spacing: 8) {
+            Text("Now connect Claude.").font(.callout)
+            Spacer(minLength: 0)
+            Button("Show How") { model.openClaudeHelp() }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+                .accessibilityHint("Opens the instructions on superdone.co")
+        }
+        .padding(EdgeInsets(top: 6, leading: 12, bottom: 6, trailing: 6))
+        .background(Color.accentColor.opacity(0.10), in: RoundedRectangle(cornerRadius: 9))
     }
 
     /// Traffic while connected. The server's name is already in the list, or there is only one.
@@ -125,7 +133,7 @@ struct PanelView: View {
             FooterButton(icon: model.claudeAccess ? .claudeOn : .claudeOff, isOn: model.claudeAccess, isHovered: hovered == .claude) { model.claudeAccess.toggle() }
                 .accessibilityLabel("Claude access")
                 .accessibilityValue(model.claudeAccess ? "On" : "Off")
-                .accessibilityHint("Lets Claude turn the VPN on and off")
+                .accessibilityHint("Lets Claude turn the VPN on and off. \(Self.whatClaudeGets)")
                 .onHover { hover(.claude, $0) }
             FooterButton(icon: model.autoLaunch ? .launchOn : .launchOff, isOn: model.autoLaunch, isHovered: hovered == .launch) { model.autoLaunch.toggle() }
                 .accessibilityLabel("Auto-launch")
@@ -149,27 +157,31 @@ struct PanelView: View {
     /// Shown at once, unlike the system tooltip, which waits. It uses the free space next to the icons, so it covers nothing.
     @ViewBuilder private var tip: some View {
         if let tipText {
-            // A long one takes more lines, so that it does not cover the plus.
-            let isLong = tipText.count > 20
+            // A long one takes more lines, so that it does not cover the plus. The longest does, for as long as it is read.
+            let isLong = tipText.count > 20, isLongest = tipText.count > 40
             // The build number stays with its version.
             Text(tipText.replacingOccurrences(of: " (", with: "\u{A0}("))
                 .font(.caption)
                 .fixedSize(horizontal: !isLong, vertical: true)
-                .frame(width: isLong ? 110 : nil, alignment: .leading)
+                .frame(width: isLongest ? 130 : isLong ? 110 : nil, alignment: .leading)
                 .padding(.horizontal, 7)
                 .padding(.vertical, 3)
                 .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 6))
                 .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(.primary.opacity(0.12)))
                 .shadow(color: .black.opacity(0.18), radius: 4, y: 1)
+                // Three lines are higher than the row of icons, and there is more room above it than below.
+                .offset(y: isLongest ? -6 : 0)
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
         }
     }
 
+    private static let whatClaudeGets = "Server names and status go to its AI service."
+
     private var tipText: String? {
         switch hovered {
         case .add: "Add a server"
-        case .claude: "Claude access \(model.claudeAccess ? "on" : "off")"
+        case .claude: model.claudeAccess ? "Claude access on" : "Turn on Claude access. \(Self.whatClaudeGets)"
         case .launch: "Auto-launch \(model.autoLaunch ? "on" : "off")"
         case .update where model.autoUpdate && model.updateNote != nil: model.updateNote
         case .update: "Auto-update \(model.autoUpdate ? "on" : "off"), \(version)"
