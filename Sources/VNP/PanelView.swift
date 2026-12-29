@@ -6,7 +6,7 @@ enum FooterItem { case add, claude, launch, update, quit }
 struct PanelView: View {
     @ObservedObject var model: AppModel
     /// The footer icon under the pointer.
-    @State var hovered: FooterItem?
+    @State var hover = Hover<FooterItem>()
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -127,31 +127,34 @@ struct PanelView: View {
             .fixedSize()
             // Easier to hit than it looks, without taking more room.
             .padding(EdgeInsets(top: -6.25, leading: -4, bottom: -6.25, trailing: -3))
-            .onHover { hover(.add, $0) }
+            .onHover { hover.move(.add, inside: $0) }
             Spacer()
-                .overlay(alignment: hovered == .add ? .leading : .trailing) { tip }
-            FooterButton(icon: model.claudeAccess ? .claudeOn : .claudeOff, isOn: model.claudeAccess, isHovered: hovered == .claude) { model.claudeAccess.toggle() }
+                .overlay(alignment: hover.item == .add ? .leading : .trailing) { tip }
+            FooterButton(icon: model.claudeAccess ? .claudeOn : .claudeOff, isOn: model.claudeAccess, isHovered: hover.item == .claude) {
+                hover.press(.claude)
+                model.claudeAccess.toggle()
+            }
                 .accessibilityLabel("Claude access")
                 .accessibilityValue(model.claudeAccess ? "On" : "Off")
                 .accessibilityHint("Lets Claude turn the VPN on and off. \(Self.whatClaudeGets)")
-                .onHover { hover(.claude, $0) }
-            FooterButton(icon: model.autoLaunch ? .launchOn : .launchOff, isOn: model.autoLaunch, isHovered: hovered == .launch) { model.autoLaunch.toggle() }
+                .onHover { hover.move(.claude, inside: $0) }
+            FooterButton(icon: model.autoLaunch ? .launchOn : .launchOff, isOn: model.autoLaunch, isHovered: hover.item == .launch) { model.autoLaunch.toggle() }
                 .accessibilityLabel("Auto-launch")
                 .accessibilityValue(model.autoLaunch ? "On" : "Off")
-                .onHover { hover(.launch, $0) }
-            FooterButton(icon: model.autoUpdate ? .updateOn : .updateOff, isOn: model.autoUpdate, isHovered: hovered == .update) { model.autoUpdate.toggle() }
+                .onHover { hover.move(.launch, inside: $0) }
+            FooterButton(icon: model.autoUpdate ? .updateOn : .updateOff, isOn: model.autoUpdate, isHovered: hover.item == .update) { model.autoUpdate.toggle() }
                 .accessibilityLabel("Auto-update")
                 .accessibilityValue(model.autoUpdate ? "On" : "Off")
                 .accessibilityHint([model.updateNote, "Version \(version)"].compactMap { $0 }.joined(separator: ". "))
-                .onHover { hover(.update, $0) }
-            FooterButton(icon: .quit, isHovered: hovered == .quit) { NSApp.terminate(nil) }
+                .onHover { hover.move(.update, inside: $0) }
+            FooterButton(icon: .quit, isHovered: hover.item == .quit) { NSApp.terminate(nil) }
                 .keyboardShortcut("q")
-                .onHover { hover(.quit, $0) }
+                .onHover { hover.move(.quit, inside: $0) }
                 .accessibilityLabel("Quit VNP")
         }
         .font(.system(size: 13, weight: .medium))
         // The window closes without telling where the pointer went.
-        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) { _ in hovered = nil }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) { _ in hover = Hover() }
     }
 
     /// Shown at once, unlike the system tooltip, which waits. It uses the free space next to the icons, so it covers nothing.
@@ -179,7 +182,7 @@ struct PanelView: View {
     private static let whatClaudeGets = "Server names and status go to its AI service."
 
     private var tipText: String? {
-        switch hovered {
+        switch hover.tip {
         case .add: "Add a server"
         case .claude: model.claudeAccess ? "Claude access on" : "Turn on Claude access. \(Self.whatClaudeGets)"
         case .launch: "Auto-launch \(model.autoLaunch ? "on" : "off")"
@@ -188,10 +191,6 @@ struct PanelView: View {
         case .quit: "Quit"
         case nil: nil
         }
-    }
-
-    private func hover(_ icon: FooterItem, _ inside: Bool) {
-        if inside { hovered = icon } else if hovered == icon { hovered = nil }
     }
 }
 

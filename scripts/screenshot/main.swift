@@ -8,7 +8,7 @@ MainActor.assumeIsolated {
     NSApp.appearance = NSAppearance(named: .aqua)
     AppModel.count = Int(CommandLine.arguments[2]) ?? 1
     AppModel.connected = !CommandLine.arguments.contains("off")
-    let view = NSHostingView(rootView: PanelView(model: AppModel(), hovered: CommandLine.arguments.contains("tip") ? .update : nil).environment(\.controlActiveState, .key))
+    let view = NSHostingView(rootView: PanelView(model: AppModel(), hover: Hover(CommandLine.arguments.contains("tip") ? .update : nil)).environment(\.controlActiveState, .key))
     view.frame = NSRect(origin: .zero, size: view.fittingSize)
     // Into memory, so nothing appears on the screen.
     view.appearance = NSApp.appearance

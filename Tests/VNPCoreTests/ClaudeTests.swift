@@ -580,3 +580,26 @@ import Testing
         #expect(error["code"] as? Int == -32022 && data["supported"] as? [String] == ["2026-07-28"] && data["requested"] as? String == "2030-01-01")
     }
 }
+
+@Suite struct HoverTests {
+    @Test func pressingHidesTheTipUntilThePointerComesBack() {
+        var hover = Hover<String>()
+        // By the keyboard: the next tip still shows.
+        hover.press("robot")
+        hover.move("robot", inside: true)
+        #expect(hover.tip == "robot")
+        hover.press("robot")
+        hover.move("robot", inside: true)
+        #expect(hover.tip == nil && hover.item == "robot")
+        // Leaving another icon late changes nothing.
+        hover.move("plus", inside: false)
+        #expect(hover.tip == nil && hover.item == "robot")
+        hover.move("robot", inside: false)
+        #expect(hover.item == nil)
+        hover.move("robot", inside: true)
+        #expect(hover.tip == "robot")
+        hover.press("robot")
+        hover.move("plus", inside: true)
+        #expect(hover.tip == "plus")
+    }
+}
